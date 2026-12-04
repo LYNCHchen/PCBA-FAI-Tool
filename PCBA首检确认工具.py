@@ -41,6 +41,11 @@ from tkinter import ttk, filedialog, messagebox
 from tkinter import simpledialog
 from PIL import Image, ImageTk, ImageOps, ImageEnhance
 
+# 高清大图支持：Pillow 默认只允许 1.79 亿像素（超过就报 decompression bomb），
+# 相机/扫描整板图常见 3~5 亿像素（如 21008×16685 = 3.5 亿），这里放宽到 12 亿像素，
+# 同时保留一个上限，避免畸形文件把内存吃光（12 亿像素 RGB 约 3.6 GB）。
+Image.MAX_IMAGE_PIXELS = 1200 * 1000 * 1000
+
 # ---------------- 高分屏适配（必须在创建窗口前调用） ----------------
 try:
     import ctypes
@@ -68,14 +73,22 @@ HELP_TEXT = """==================== PCBA 首检确认工具 操作说明 =======
 【1. 图片加载】
 · 点击「打开图片」或按 Ctrl+O，选择一张高清 PCB 图片。
 · 支持格式：png / jpg / jpeg / bmp / tiff / webp（自动处理相机方向）。
-· 鼠标滚轮缩放，左键拖动平移，整板与局部自由切换。
+· 支持超大图：相机 / 扫描的整板图常见 3~5 亿像素（如 21008×16685），
+  上限约 12 亿像素；这类大图载入需 1~3 秒，期间鼠标会变成沙漏并提示“正在解码”。
+· 鼠标滚轮缩放，左键拖动平移，整板与局部自由切换；整板视野用面积平均快速渲染，
+  放大看细节时按原分辨率局部裁剪，不会卡顿也不会吃满内存。
 
 【2. 导入坐标】
-· 点击「导入坐标」或按 Ctrl+I，选择元件坐标文件。
-· 自动识别表头与分隔符（制表符 / 逗号 / 分号 / 空格均可）。
-· 默认：第 1 行为表头，第 1 列序号、第 2 列位号、第 3 列 X、
-  第 4 列 Y、第 5 列角度；支持 Q=角度、面别=镜像、点位/X转换mm 等常见别名。
-· 表头无法识别时按固定列序（序号/位号/X/Y/角度）兜底，缺列不报错。
+· 点击「导入坐标」或按 Ctrl+I，选择元件坐标文件（txt / csv / xlsx 均可）。
+· 自动识别表头与分隔符（制表符 / 逗号 / 分号 / 空格均可，gbk 编码也能读）。
+· 表头允许出现在前几行（上面有"XY 坐标表"之类标题行也能自动跳过）。
+· 表头带单位也认：X(mm) / Y坐标(mm) / 角度(°) / 面别 / 镜像 等常见写法都能识别。
+· CAD 导出的说明性表头也认：NO. / 点位 / X转换mm / Y转换mm / Q坐标 / 不装点 / 封装
+  （"转换""坐标""值"这类后缀会自动忽略后再判断列角色，点位 = 位号，Q坐标 = 角度）。
+· 坐标文件没有序号列时不再报错：自动补一列「序号」，按表格行序填 1、2、3…
+· 右侧点位列表按坐标文件原样显示：列标题、单元格文字都跟文件里一模一样
+  （文件写 DAINWEI / Q / 备注 就显示 DAINWEI / Q / 备注，不会改成"角度""镜像"）。
+· 文件自带序号列（NO. / 序号）时直接沿用原列的编号与列名。
 
 【3. 三点对位】（核心）
 · 点「开始对位」进入对位模式，每个点按下面三步操作：
@@ -100,10 +113,13 @@ HELP_TEXT = """==================== PCBA 首检确认工具 操作说明 =======
   均可独立勾选显示或隐藏，避免遮挡元件目视检查。
 · 右侧点位列表与大图区域之间的分隔条可用鼠标左右拖动，自由调整宽度。
 · 功能区搜索框：输入位号可直接跳转到对应点位。
+· 底部功能区尺寸固定：无论打开图片、开始对位还是提示文字变长，四个区块的
+  高度与宽度都不变（文件名/位号过长时自动用“…”省略，不会把区块撑宽）。
 
 【6. 导出结果（XLSX）】
 · 点「导出结果 XLSX」或按 Ctrl+S，生成 Excel 检验表。
-· 列：序号 / 位号 / X(mm) / Y(mm) / 角度 / 面别 / 结果 / NG局部截图 / 备注 / 确认时间。
+· 列 = 坐标文件的原始列（原样标题与内容，缺序号列时补「序号」）
+  + 结果 / NG局部截图 / 检查备注 / 确认时间。
 · 判定为 NG 的点位自动截取该点图片局部区域（约 ±450px 范围），
   并嵌入对应 NG 行，便于复核；OK 行无截图。
 
@@ -122,7 +138,7 @@ HELP_TEXT = """==================== PCBA 首检确认工具 操作说明 =======
   Ctrl+S     导出结果 XLSX
 
 【联系方式】
-软件开发：林奇    日期：2026-10-11
+软件开发：林奇    日期：2026-12-03
 微信：chenlinwx
 
 ⚠️ 本工具仅供个人学习、工厂内部参考，禁止商用！
@@ -251,7 +267,8 @@ _HEADER_ALIAS = {
     "no":     {"no", "序号", "seq", "num", "number", "id", "编号", "item", "序列号", "项号", "元件编号"},
     "refdes": {"refdes", "ref", "位号", "位置名称", "designator", "name", "元件位号",
                "参考位号", "refdes1", "元件号", "元件名称", "位号名称", "ref1", "点位",
-               "元件位号名称", "refdes名称"},
+               "元件位号名称", "refdes名称", "dainwei", "danwei", "dw", "元件位号refdes",
+               "part", "partnumber", "元件"},
     "x":      {"x", "symx", "xmm", "xcad", "posx", "centerx", "x坐标", "坐标x",
                "x轴坐标", "横坐标", "xposition", "xc", "x转换mm", "x值", "坐标xmm"},
     "y":      {"y", "symy", "ymm", "ycad", "posy", "centery", "y坐标", "坐标y",
@@ -265,107 +282,353 @@ _HEADER_ALIAS = {
 }
 
 
+# 表头里常见的单位后缀（归一化时去掉，保证 "X(mm)" "Y坐标(mm)" "角度(°)" 都能识别）
+_UNIT_SUFFIX = ("mm", "毫米", "mil", "µm", "um", "微米", "px", "pixel", "inch", "in", "cm")
+
+# 表头里常见的“说明性后缀”（CAD 导出的 X转换mm / Q坐标 / 角度值 / 坐标位置 等，
+# 去掉后剩下的才是角色名）。只去掉"跟在角色名后面"的这些词，不会误伤 不装点 / 封装 这类列名。
+_NOISE_SUFFIX = ("转换", "坐标", "位置", "数值", "数据", "值")
+
+
 def _norm_header(s):
-    s = s.strip().lower().replace(" ", "").replace("_", "")
-    s = s.replace("(", "").replace(")", "").replace(".", "")
-    return s
+    """表头归一化：小写、去空格/下划线/点/括号/度数符号，再去掉结尾单位与说明性后缀
+    （X转换mm → x、Q坐标 → q、角度值 → 角度）。"""
+    t = str(s).strip().lower()
+    t = t.replace("（", "(").replace("）", ")").replace("［", "[").replace("］", "]")
+    t = t.replace("°", "").replace("º", "").replace("℃", "")
+    for ch in (" ", "_", ".", ":", ";", ",", "(", ")", "[", "]", "-", "/", "*"):
+        t = t.replace(ch, "")
+    changed = True
+    while changed:
+        changed = False
+        for u in _UNIT_SUFFIX:
+            if t.endswith(u) and len(t) > len(u):
+                t = t[: -len(u)]
+                changed = True
+        for w in _NOISE_SUFFIX:
+            if t.endswith(w) and len(t) > len(w):
+                t = t[: -len(w)]
+                changed = True
+    return t
+
+
+def _header_kind(s):
+    """判断单元格是否为已知表头角色（no/refdes/x/y/rot/mir），不是则返回 None。"""
+    n = _norm_header(s)
+    if not n:
+        return None
+    for kind, aliases in _HEADER_ALIAS.items():
+        if n in aliases:
+            return kind
+    return None
+
+
+def _num_of(s):
+    """单元格转数字（容忍单位、度数符号、全角符号）；不是数字返回 None。"""
+    t = str(s).strip().replace("，", ",")
+    if not t:
+        return None
+    t = t.replace("°", "").replace(" ", "")
+    low = t.lower()
+    for u in _UNIT_SUFFIX:
+        if low.endswith(u) and len(t) > len(u):
+            t = t[: -len(u)]
+            break
+    try:
+        return float(t)
+    except Exception:
+        return None
 
 
 def _xlsx_to_rows(path):
-    """读取 .xlsx → 返回 [[单元格文本/数字, ...], ...]（含表头），用于复用文本解析逻辑。"""
+    """读取 .xlsx → 返回 [[单元格文本/数字, ...], ...]（含表头），用于复用文本解析逻辑。
+    多 sheet 时取第一个"有数据的" sheet（避免第一张是空白/封面页导致读不到坐标）。"""
     import openpyxl
     wb = openpyxl.load_workbook(path, data_only=True, read_only=True)
-    ws = wb.active
-    out = []
-    for row in ws.iter_rows(values_only=True):
-        cells = []
-        for v in row:
-            if v is None:
-                cells.append("")
-            elif isinstance(v, float):
-                # 整数不带 .0
-                cells.append(str(int(v)) if v == int(v) else ("%.4f" % v).rstrip("0").rstrip("."))
-            else:
-                cells.append(str(v).strip())
-        out.append(cells)
+
+    def _sheet_rows(ws):
+        out = []
+        for row in ws.iter_rows(values_only=True):
+            cells = []
+            for v in row:
+                if v is None:
+                    cells.append("")
+                elif isinstance(v, float):
+                    cells.append(str(int(v)) if v == int(v)
+                                 else ("%.6f" % v).rstrip("0").rstrip("."))
+                elif isinstance(v, bool):
+                    cells.append("1" if v else "0")
+                else:
+                    cells.append(str(v).strip())
+            if any(c for c in cells):
+                out.append(cells)
+        return out
+
+    chosen = None
+    for ws in wb.worksheets:
+        rows = _sheet_rows(ws)
+        if len(rows) >= 2:
+            chosen = rows
+            break
+    if chosen is None:
+        chosen = _sheet_rows(wb.active)
     wb.close()
-    return out
+    return chosen
+
+
+def _looks_refdes(s):
+    """判断单元格内容是否像元件位号（含字母与数字，如 C210 / R1 / U5 / TP12）。"""
+    s = str(s).strip()
+    if not s or len(s) > 22 or " " in s:
+        return False
+    has_a = any(ch.isalpha() for ch in s)
+    has_d = any(ch.isdigit() for ch in s)
+    return has_a and has_d and all(ch.isalnum() or ch in "-_./#+" for ch in s)
+
+
+def _guess_refdes_col(data_rows, exclude=()):
+    """无表头位号列时，按内容启发式挑选位号列（取像位号最多的列）。"""
+    if not data_rows:
+        return None
+    ncol = max(len(r) for r in data_rows)
+    best, best_hit = None, 0
+    for c in range(ncol):
+        if c in exclude:
+            continue
+        sample = [r[c] for r in data_rows[:40] if c < len(r)]
+        if not sample:
+            continue
+        hit = sum(1 for v in sample if _looks_refdes(v))
+        ratio = hit / float(len(sample))
+        if ratio >= 0.6 and hit > best_hit:
+            best, best_hit = c, hit
+    return best
+
+
+def _col_numeric_ratio(data_rows, c):
+    """某列数字占比（用于无表头文件推断 X/Y 列）。"""
+    vals = [r[c] for r in data_rows[:50] if c < len(r) and str(r[c]).strip()]
+    if not vals:
+        return 0.0
+    return sum(1 for v in vals if _num_of(v) is not None) / float(len(vals))
+
+
+def _is_seq_no_col(data_rows, c):
+    """某列是否为递增序号列（1,2,3… 或 0,1,2…）。
+    序号列绝不能当成 X/Y：旧版无表头兜底时曾把序号当 X，导致整表列错位。"""
+    vals = []
+    for r in data_rows[:30]:
+        if c >= len(r):
+            continue
+        v = _num_of(r[c])
+        if v is None:
+            return False
+        vals.append(v)
+    if len(vals) < 2:
+        return False
+    if vals[0] not in (0, 1):
+        return False
+    return all(vals[i] == vals[0] + i for i in range(len(vals)))
+
+
+def _detect_header(rows):
+    """在前 8 个非空行里找表头行，返回 (行号, 角色列字典)；找不到返回 (-1, {})。
+    先按 X/Y 命中判断，这样"标题行 + 表头行"的文件也能定位到真正的表头。"""
+    best = (-1, {}, -99.0)
+    for i, row in enumerate(rows[:8]):
+        cells = [str(c).strip() for c in row]
+        kinds = {}
+        for j, c in enumerate(cells):
+            k = _header_kind(c)
+            if k and k not in kinds:
+                kinds[k] = j
+        numcnt = sum(1 for c in cells if c and _num_of(c) is not None)
+        txtcnt = sum(1 for c in cells if c and _num_of(c) is None)
+        score = 0.0
+        if "x" in kinds and "y" in kinds:
+            score += 6
+        score += min(len(kinds), 4)
+        if numcnt >= 2:
+            score -= 3
+        if txtcnt < 2:
+            score -= 2
+        score -= i * 0.5                      # 同等匹配优先靠前的行
+        if score > best[2]:
+            best = (i, kinds, score)
+    if best[2] < 4:
+        return -1, {}
+    return best[0], best[1]
+
+
+def _infer_columns(data_rows):
+    """无表头文件：按内容推断各角色所在列（不套固定列序）。"""
+    idx = {}
+    if not data_rows:
+        return idx
+    ncol = max(len(r) for r in data_rows)
+    ref = _guess_refdes_col(data_rows)
+    if ref is not None:
+        idx["refdes"] = ref
+    numcols = [c for c in range(ncol) if c != ref and _col_numeric_ratio(data_rows, c) >= 0.85]
+    # 递增序号列一律先占为 no（哪怕不从 1 开始），否则它会被当成 X，整表列错位
+    for c in numcols:
+        if _is_seq_no_col(data_rows, c):
+            idx["no"] = c
+            break
+    used = set(idx.values())
+    xy = [c for c in numcols if c not in used]
+    if len(xy) >= 2:
+        idx["x"], idx["y"] = xy[0], xy[1]
+        used.update((xy[0], xy[1]))
+    for c in [c for c in numcols if c not in used]:
+        vals = [_num_of(r[c]) for r in data_rows[:40] if c < len(r)]
+        vals = [v for v in vals if v is not None]
+        if vals and all(v in (0, 90, 180, 270, 360, -90, -180) for v in vals):
+            idx["rot"] = c
+            used.add(c)
+            break
+    if "rot" in idx:
+        for c in range(idx["rot"] + 1, ncol):
+            if c not in used:
+                idx["mir"] = c
+                break
+    return idx
+
+
+def _synth_headers(idx, ncol):
+    """无表头文件：按推断出的角色生成列标题（有原文表头时不会走到这里）。"""
+    names = ["列%d" % (i + 1) for i in range(ncol)]
+    label = {"no": "序号", "refdes": "位号", "x": "X", "y": "Y", "rot": "角度", "mir": "镜像"}
+    for k, i in idx.items():
+        if 0 <= i < ncol:
+            names[i] = label.get(k, names[i])
+    return names
+
+
+def _dedupe_names(headers):
+    """表头去重：重名列依次加 (2)(3)，避免表格/导出列名冲突。文字本身不改。"""
+    names, seen = [], {}
+    for h in headers:
+        nm = str(h).strip() or "列"
+        if nm in seen:
+            seen[nm] += 1
+            nm = "%s(%d)" % (nm, seen[nm])
+        else:
+            seen[nm] = 1
+        names.append(nm)
+    return names
 
 
 def _parse_rows(rows):
-    """把二维 rows（含表头）解析成坐标行；与 parse_coord_file 共用逻辑。"""
+    """把二维 rows 解析成 (坐标行列表, 显示用表头文字列表)。
+
+    · 表头行允许出现在前几行（上面有标题行也能识别）；
+    · 表头文字与单元格文字一律保留文件原文，界面/导出按原样显示；
+    · 文件没有序号列时自动补"序号"列，按行序填 1..N；
+    · 文件有序号列但整列为空/非数字时，就地补成 1..N，不重复加列。
+    """
     rows = [r for r in rows if any(str(c).strip() for c in r)]
+    rows = [r for r in rows
+            if not all(ch in "-=~_+| " for ch in "".join(str(c) for c in r))]
     if not rows:
         raise ValueError("坐标文件为空")
-    head = rows[0]
-    hdr = [str(c).strip() for c in head if str(c).strip()]
+    ncol = max(len(r) for r in rows)
+    rows = [[str(c).strip() for c in r] + [""] * (ncol - len(r)) for r in rows]
 
-    idx = {}
-    header_ok = False
-    for i, c in enumerate(head):
-        n = _norm_header(str(c))
-        for kind, aliases in _HEADER_ALIAS.items():
-            if n in aliases:
-                idx[kind] = i
-                header_ok = True
-                break
-    positional = ("refdes" not in idx) or ("x" not in idx) or ("y" not in idx)
-    start = 1
-    if positional:
-        idx = {"no": 0, "refdes": 1, "x": 2, "y": 3, "rot": 4, "mir": 5}
-        p0 = [str(c).strip() for c in rows[0]]
+    hdr_i, idx = _detect_header(rows)
+    if hdr_i >= 0:
+        headers = list(rows[hdr_i])
+        data = rows[hdr_i + 1:]
+    else:
+        headers = []
+        data = rows
+    if not data:
+        raise ValueError("坐标文件里只有表头，没有元件数据")
 
-        def _isnum(s):
-            try:
-                float(str(s).replace("mm", "").strip()); return True
-            except Exception:
-                return False
-        if len(p0) >= 4 and _isnum(p0[2]) and _isnum(p0[3]):
-            start = 0
+    if hdr_i < 0:                            # 纯数据文件：按内容推断列
+        idx = _infer_columns(data)
+        headers = _synth_headers(idx, ncol)
+    if "refdes" not in idx:                  # 位号列缺失（如 DAINWEI 之类特殊表头）
+        g = _guess_refdes_col(data, exclude=set(idx.values()))
+        if g is not None:
+            idx["refdes"] = g
+    if "x" not in idx or "y" not in idx:     # X/Y 表头缺失 → 用未占用的数字列补
+        nums = [c for c in range(len(headers))
+                if c not in set(idx.values()) and _col_numeric_ratio(data, c) >= 0.85]
+        for k in ("x", "y"):
+            if k not in idx and nums:
+                idx[k] = nums.pop(0)
+
+    # 序号列：没有就补一列；有但整列不可用就就地补行号
+    no_i = idx.get("no")
+    no_usable = False
+    if no_i is not None and no_i < len(headers):
+        no_usable = any(_num_of(r[no_i]) is not None for r in data[:30])
+    prepend_no = no_i is None
+    if prepend_no:
+        headers = ["序号"] + headers
 
     out = []
-    for parts in rows[start:]:
-        parts = [str(p).strip() for p in parts]
-        if not parts or all(ch in "-=~ " for ch in parts[0]):
+    for parts in data:
+        if not any(parts):
             continue
-
-        def num(s, _i):
-            try:
-                return float(str(s).replace("mm", "").strip())
-            except Exception:
-                return None
-
-        def val(i):
-            return parts[i] if i < len(parts) else ""
-
-        refdes = val(idx["refdes"])
-        x = num(val(idx["x"]), 0)
-        y = num(val(idx["y"]), 0)
+        xi, yi = idx.get("x"), idx.get("y")
+        x = _num_of(parts[xi]) if xi is not None and xi < len(parts) else None
+        y = _num_of(parts[yi]) if yi is not None and yi < len(parts) else None
         if x is None or y is None:
-            continue
-        no = num(val(idx["no"]), 0)
-        ri = idx.get("rot")
-        rot = num(val(ri), 0) if ri is not None else 0.0
-        if rot is None:
-            rot = 0.0
+            continue                        # 重名表头行 / 说明行 / 空行 自动跳过
+
+        seq = len(out) + 1
+        ri = idx.get("refdes")
+        refdes = parts[ri] if ri is not None and ri < len(parts) else ""
+        ai = idx.get("rot")
+        rot = _num_of(parts[ai]) if ai is not None and ai < len(parts) else 0.0
+        rot = 0.0 if rot is None else rot
         mi = idx.get("mir")
-        mir = val(mi) if mi is not None else ""
-        out.append(dict(
-            no=int(no) if no is not None and no == int(no) else (len(out) + 1),
-            refdes=refdes or "#%d" % (len(out) + 1),
-            x=x, y=y, rot=rot, mir=mir,
-            result=None, remark="", time=""))
+        mir = parts[mi] if mi is not None and mi < len(parts) else ""
+
+        no_val = None
+        if no_i is not None and no_i < len(parts):
+            no_val = _num_of(parts[no_i])
+        row_no = int(no_val) if (no_val is not None and no_val == int(no_val)) else seq
+
+        cells = list(parts)
+        if prepend_no:                      # 补出来的"序号"列
+            cells = [str(row_no)] + cells
+        elif not no_usable:                 # 有序号列但整列空 → 就地补行号
+            cells[no_i] = str(row_no)
+        cells = (cells + [""] * len(headers))[:len(headers)]
+        out.append(dict(no=row_no, refdes=refdes or "#%d" % seq,
+                        x=x, y=y, rot=rot, mir=mir, raw=cells,
+                        result=None, remark="", time=""))
     if not out:
-        raise ValueError("未解析到任何元件数据")
-    return out
+        raise ValueError("未解析到任何元件数据（请检查文件里的 X / Y 列是否存在）")
+    # 尾部"表头重名 + 整列为空"的多余列（Excel 合并单元格常见）→ 去掉，免得列表出现 备注/备注(2)
+    while len(headers) > 3:
+        last = len(headers) - 1
+        if (str(headers[last]).strip() == str(headers[last - 1]).strip()
+                and all(len(r["raw"]) > last and not r["raw"][last] for r in out)):
+            for r in out:
+                if len(r["raw"]) > last:
+                    r["raw"].pop(last)
+            headers.pop()
+        else:
+            break
+    return out, headers
 
 
 def parse_coord_file(path):
-    """解析坐标文件（txt/csv/dat/pos 或 xlsx），返回 [ {no,refdes,x,y,rot,mir}, ... ]（保持文件顺序）。"""
+    """解析坐标文件（txt/csv/dat/pos 或 xlsx）。
+
+    返回 (坐标行列表, 表头文字列表)：坐标行含 no/refdes/x/y/rot/mir/raw，
+    表头保留文件原始文字（供界面与导出按原样显示）。
+    """
     # Excel 走 openpyxl
-    if str(path).lower().endswith((".xlsx", ".xlsm", ".xls")):
-        rows = _xlsx_to_rows(path)
-        return _parse_rows(rows)
+    low = str(path).lower()
+    if low.endswith((".xlsx", ".xlsm")):
+        return _parse_rows(_xlsx_to_rows(path))
+    if low.endswith(".xls"):
+        raise ValueError("不支持旧版 .xls，请先用 Excel 另存为 .xlsx 再导入")
 
     text = None
     for enc in ("utf-8-sig", "gbk", "utf-8"):
@@ -383,14 +646,14 @@ def parse_coord_file(path):
     if not lines:
         raise ValueError("坐标文件为空")
 
-    head = lines[0]
-    cand = {"\t": head.count("\t"), ",": head.count(","),
-            ";": head.count(";"), "|": head.count("|")}
+    # 分隔符：按前几行出现次数最多的一种（制表符 / 逗号 / 分号 / 竖线），都没有则按空白切分
+    cand = {"\t": 0, ",": 0, ";": 0, "|": 0}
+    for ln in lines[:5]:
+        for k in cand:
+            cand[k] += ln.count(k)
     sep = max(cand, key=cand.get)
     if cand[sep] == 0:
         sep = None
-    hdr = head.split(sep) if sep else head.split()
-    hdr = [c.strip() for c in hdr if c.strip()]
 
     # 把文本行转成二维 rows，复用 _parse_rows
     rows = []
@@ -398,6 +661,44 @@ def parse_coord_file(path):
         parts = ln.split(sep) if sep else ln.split()
         rows.append([p.strip() for p in parts])
     return _parse_rows(rows)
+
+
+def _disp_units(text):
+    """文字的显示宽度（中文/全角算 2 个单位，其余算 1），配合固定宽度标签用。"""
+    return sum(2 if ord(c) > 127 else 1 for c in str(text))
+
+
+def _elide(text, units, tail_units=12):
+    """按显示宽度截断文字（中文/全角算 2 个单位），超出部分用中间省略号，
+    并保留尾部若干单位（文件名扩展名、括号里的尺寸等不至于被截掉）。
+    用于底部功能区里宽度固定的文字标签：内容再长也不会撑宽区块。"""
+    s = str(text)
+    if _disp_units(s) <= units:
+        return s
+    tail, used = [], 0
+    for ch in reversed(s):
+        u = 2 if ord(ch) > 127 else 1
+        if used + u > tail_units:
+            break
+        tail.insert(0, ch)
+        used += u
+    head, used2 = [], 0
+    for ch in s:
+        u = 2 if ord(ch) > 127 else 1
+        if used2 + u > units - used - 1:
+            break
+        head.append(ch)
+        used2 += u
+    return "".join(head) + "…" + "".join(tail)
+
+
+def _file_label(prefix, name, suffix, units):
+    """「图片：/坐标：」这类标签的文字拼接：只省略文件名，
+    尺寸 / 元件数等后缀始终完整保留（后缀比文件名更重要，不能被截掉）。"""
+    budget = units - _disp_units(prefix) - _disp_units(suffix)
+    if budget < 8:
+        budget = 8
+    return prefix + _elide(name, budget, tail_units=min(max(budget - 2, 4), 14)) + suffix
 
 
 # ============================================================
@@ -418,6 +719,7 @@ class App:
         self.img = None            # PIL 原始图
         self.img_path = None
         self.coords = []           # 坐标行
+        self.coord_headers = None  # 原始文件表头（用于按原样显示列）
         self.coord_path = None
         self.transform = None      # umeyama 结果
         self.zoom = None           # 像素/图片像素
@@ -518,7 +820,7 @@ class App:
                  font=("Microsoft YaHei UI", 12), fg="#1a6fb5").pack(pady=(0, 22))
 
         info = [
-            ("APP Version:", "  1.5.0 (2026.10.14)"),
+            ("APP Version:", "  1.6.4 (2026.12.03)"),
             ("DB Version:", "  Local Users JSON"),
             ("Copyright:",     " @ 2026 林奇 / 技研新阳有限公司"),
         ]
@@ -662,7 +964,7 @@ class App:
         self.canvas.grid(row=0, column=0, sticky="nsew")
 
         # 右：上方点位坐标列表，下方全景图
-        right = tk.Frame(self.main, width=560)
+        right = tk.Frame(self.main, width=630)
         right.grid_propagate(False)
         right.grid_rowconfigure(0, weight=1)
         right.grid_columnconfigure(0, weight=1)
@@ -675,13 +977,14 @@ class App:
         ft.grid(row=0, column=0, sticky="nsew", padx=8, pady=(8, 4))
         ft.grid_rowconfigure(0, weight=1)
         ft.grid_columnconfigure(0, weight=1)
-        cols = ("no", "refdes", "x", "y", "rot", "mir", "result", "remark")
-        heads = ("序号", "位号", "X(mm)", "Y(mm)", "角度", "镜像", "结果", "备注")
-        widths = (65, 90, 95, 95, 60, 65, 80, 260)
+        cols = ("no", "refdes", "x", "y", "rot", "mir", "result", "remark", "time")
+        heads = ("序号", "位号", "X(mm)", "Y(mm)", "角度", "镜像", "结果", "备注", "确认时间")
+        widths = (55, 95, 95, 95, 62, 62, 70, 220, 130)
         self.tree = ttk.Treeview(ft, columns=cols, show="headings", height=12)
+        self._tcols = cols          # 当前列定义（导入文件后按原始表头重建）
         for c, h, w in zip(cols, heads, widths):
             self.tree.heading(c, text=h)
-            self.tree.column(c, width=w, anchor="center" if c != "remark" else "w")
+            self.tree.column(c, width=w, anchor="w" if c in ("remark", "time") else "center")
         vs = ttk.Scrollbar(ft, orient="vertical", command=self.tree.yview)
         hs = ttk.Scrollbar(ft, orient="horizontal", command=self.tree.xview)
         self.tree.configure(yscrollcommand=vs.set, xscrollcommand=hs.set)
@@ -702,10 +1005,12 @@ class App:
         # 底部：功能设置区域（横向）
         bottom = ttk.Frame(root)
         bottom.grid(row=1, column=0, columnspan=2, sticky="ew", padx=8, pady=(0, 8))
+        bottom.grid_rowconfigure(0, weight=1)      # 子区块整体拉伸，高度由本节锁定
         bottom.grid_columnconfigure(0, weight=5)
         bottom.grid_columnconfigure(1, weight=6)
         bottom.grid_columnconfigure(2, weight=5)
         bottom.grid_columnconfigure(3, weight=4)
+        self.bottom = bottom                       # 底部功能区整体（高度锁定，操作时不再上下跳）
 
         # 1) 文件
         f1 = ttk.LabelFrame(bottom, text=" 文件 ", padding=8)
@@ -717,9 +1022,10 @@ class App:
         ttk.Button(bt, text="导入坐标", command=self.load_coords).pack(side="left", expand=True, fill="x", padx=(0, 3))
         ttk.Button(bt, text="导入项目", command=self.import_project).pack(side="left", expand=True, fill="x", padx=(0, 3))
         ttk.Button(bt, text="导出项目", command=self.export_project).pack(side="left", expand=True, fill="x")
-        self.lbl_img = ttk.Label(f1, text="图片：未加载", font=FONT_S)
+        # 宽度固定（width 为字符单位）：文件名长短不再改变区块宽度
+        self.lbl_img = ttk.Label(f1, text="图片：未加载", font=FONT_S, width=48, anchor="w")
         self.lbl_img.grid(row=1, column=0, sticky="w", pady=(4, 0))
-        self.lbl_crd = ttk.Label(f1, text="坐标：未导入", font=FONT_S)
+        self.lbl_crd = ttk.Label(f1, text="坐标：未导入", font=FONT_S, width=48, anchor="w")
         self.lbl_crd.grid(row=2, column=0, sticky="w")
         sr = ttk.Frame(f1)
         sr.grid(row=3, column=0, sticky="ew", pady=(6, 0))
@@ -774,19 +1080,32 @@ class App:
         ttk.Button(bt2, text="开始对位", command=self.begin_align).pack(side="left", expand=True, fill="x", padx=(0, 3))
         ttk.Button(bt2, text="撤销上点", command=self.undo_align_pt).pack(side="left", expand=True, fill="x", padx=(0, 3))
         ttk.Button(bt2, text="清除对位", command=self.clear_align).pack(side="left", expand=True, fill="x")
-        self.lbl_align = ttk.Label(f2, text="① 位号可直接键盘输入（如 C210，自动补全）→ ② 点“开始对位” → ③ 点击图片自动填 X/Y，或直接手输像素坐标",
-                                   font=FONT_S, foreground="#555555", wraplength=300, justify="left")
-        self.lbl_align.grid(row=5, column=0, columnspan=4, sticky="w", pady=(4, 0))
-        self.lbl_param = ttk.Label(f2, text="", font=FONT_S, foreground="#1a6fb5", wraplength=300, justify="left")
-        self.lbl_param.grid(row=6, column=0, columnspan=4, sticky="w")
+        # 状态/参数文字放在固定高度容器里，避免文字行数变化导致底部区域整体上下跳动
+        hold_a = tk.Frame(f2, height=54)
+        hold_a.grid(row=5, column=0, columnspan=4, sticky="ew", pady=(4, 0))
+        hold_a.grid_propagate(False)
+        hold_a.grid_columnconfigure(0, weight=1)
+        self.lbl_align = ttk.Label(hold_a, text="① 位号可直接键盘输入（如 C210，自动补全）→ ② 点“开始对位” → ③ 点击图片自动填 X/Y，或直接手输像素坐标",
+                                   font=FONT_S, foreground="#555555", justify="left", anchor="nw", wraplength=430)
+        self.lbl_align.grid(row=0, column=0, sticky="nsew")
+        hold_p = tk.Frame(f2, height=36)
+        hold_p.grid(row=6, column=0, columnspan=4, sticky="ew")
+        hold_p.grid_propagate(False)
+        hold_p.grid_columnconfigure(0, weight=1)
+        self.lbl_param = ttk.Label(hold_p, text="", font=FONT_S, foreground="#1a6fb5",
+                                   justify="left", anchor="nw", wraplength=430)
+        self.lbl_param.grid(row=0, column=0, sticky="nsew")
+        # 布局稳定：等窗口第一次真正拿到尺寸后锁定底部功能区（高度 + 四块宽度）
+        self._bottom_frozen = False
+        root.bind("<Configure>", self._on_layout_first, add="+")
 
         # 3) 检查确认
         f3 = ttk.LabelFrame(bottom, text=" 检查确认（严格按坐标顺序） ", padding=8)
         f3.grid(row=0, column=2, sticky="nsew", padx=4)
         f3.grid_columnconfigure(0, weight=1)
-        self.lbl_cur = ttk.Label(f3, text="--", font=FONT_BIG, foreground=COL_CUR)
+        self.lbl_cur = ttk.Label(f3, text="--", font=FONT_BIG, foreground=COL_CUR, width=8, anchor="w")
         self.lbl_cur.grid(row=0, column=0, sticky="w")
-        self.lbl_info = ttk.Label(f3, text="尚未导入坐标", font=FONT_S, foreground="#444444")
+        self.lbl_info = ttk.Label(f3, text="尚未导入坐标", font=FONT_S, foreground="#444444", width=46, anchor="w")
         self.lbl_info.grid(row=1, column=0, sticky="w", pady=(0, 4))
         bt3 = ttk.Frame(f3)
         bt3.grid(row=2, column=0, sticky="ew")
@@ -802,7 +1121,7 @@ class App:
         ttk.Button(rk, text="保存", width=5, command=self.save_remark).pack(side="left")
         self.prog = ttk.Progressbar(f3, maximum=100)
         self.prog.grid(row=4, column=0, sticky="ew", pady=(6, 2))
-        self.lbl_prog = ttk.Label(f3, text="", font=FONT_S, foreground="#333333")
+        self.lbl_prog = ttk.Label(f3, text="", font=FONT_S, foreground="#333333", width=42, anchor="w")
         self.lbl_prog.grid(row=5, column=0, sticky="w")
 
         # 4) 显示选项 + 导出
@@ -836,6 +1155,52 @@ class App:
         ttk.Label(f6, text="↑/↓ 上一步/下一步（看过的点自动判 OK）   空格=NG   Enter=OK\n滚轮缩放   左键拖动平移   右键撤销对位点",
                   font=FONT_S, foreground="#777777", justify="left").grid(row=1, column=0, columnspan=2, sticky="w", pady=(2, 0))
 
+    def _on_layout_first(self, e=None):
+        """第一次拿到真实窗口尺寸后，延迟锁定底部功能区高度。"""
+        if getattr(self, "_bottom_frozen", False):
+            return
+        try:
+            w, h = self.root.winfo_width(), self.root.winfo_height()
+        except Exception:
+            return
+        if w < 400 or h < 300:
+            return
+        self._bottom_frozen = True
+        self.root.after(120, self._freeze_bottom)
+
+    def _freeze_bottom(self):
+        """锁定底部功能区整体高度：打开图片 / 开始对位 / 状态文字变化时画面不再上下抖动。"""
+        b = getattr(self, "bottom", None)
+        if b is None:
+            return
+        self.root.update_idletasks()
+        # 1) 提示文字容器按当前真实宽度留够行高（只算一次，之后高度不变）
+        for holder, lab, base in ((self.lbl_align.master, self.lbl_align, 56),
+                                  (self.lbl_param.master, self.lbl_param, 36)):
+            try:
+                holder.configure(height=max(base, lab.winfo_reqheight() + 6))
+            except Exception:
+                pass
+        # 2) 用最长状态文字预演一次，取功能区所需的最大高度并锁死
+        keep = (self.lbl_img.cget("text"), self.lbl_crd.cget("text"),
+                self.lbl_cur.cget("text"), self.lbl_info.cget("text"),
+                self.lbl_prog.cget("text"))
+        self.lbl_img.config(text="图片：XXXXXXXXXXXXXXXXXXXXXXXX.jpg   (99999×99999)")
+        self.lbl_crd.config(text="坐标：XXXXXXXXXXXXXXXXXXXXXXXX.xlsx   （9999 个元件）")
+        self.lbl_cur.config(text="C9999")
+        self.lbl_info.config(text="第 9999 / 9999 个    X=999999.999  Y=999999.999  角度 999°")
+        self.lbl_prog.config(text="已确认 9999 / 9999   （OK 9999 ｜ NG 9999）")
+        self.root.update_idletasks()
+        h = max(b.winfo_reqheight(), 230)
+        b.grid_propagate(False)
+        b.configure(height=h)
+        self.lbl_img.config(text=keep[0])
+        self.lbl_crd.config(text=keep[1])
+        self.lbl_cur.config(text=keep[2])
+        self.lbl_info.config(text=keep[3])
+        self.lbl_prog.config(text=keep[4])
+        self.root.update_idletasks()
+
     def _bind(self):
         root = self.root
         root.bind("<Up>", lambda e: self._key_arrow(-1))
@@ -867,6 +1232,37 @@ class App:
             self.next_()
 
     # ---------------- 文件加载 ----------------
+    def _open_rgb_image(self, src):
+        """打开图片并转 RGB。src 可以是路径或二进制流。
+        超大图（3 亿像素级相机图）正常解码；万一内存不足，自动按 1/2~1/8 解码兜底。
+        返回 (Image, 相对原图的比例)，比例 1.0 表示原分辨率。"""
+        im = Image.open(src)
+        try:
+            im = ImageOps.exif_transpose(im)        # 处理相机方向
+        except Exception:
+            pass
+        if im.mode != "RGB":
+            im = im.convert("RGB")
+        return im, 1.0
+
+    def _open_rgb_image_safe(self, src):
+        """在 _open_rgb_image 外面套一层：内存不足时用 JPEG 降采样模式重开。"""
+        try:
+            return self._open_rgb_image(src)
+        except MemoryError:
+            if not isinstance(src, str):
+                raise
+            ow, oh = Image.open(src).size
+            im = Image.open(src)
+            try:
+                im.draft("RGB", (max(1, ow // 2), max(1, oh // 2)))
+            except Exception:
+                pass
+            im.load()
+            if im.mode != "RGB":
+                im = im.convert("RGB")
+            return im, im.width / float(ow)
+
     def load_image(self, path=None):
         if path is None:
             path = filedialog.askopenfilename(
@@ -875,22 +1271,47 @@ class App:
             if not path:
                 return
         try:
-            img = Image.open(path)
-            img = ImageOps.exif_transpose(img)      # 处理相机方向
-            img = img.convert("RGB")
+            self.root.configure(cursor="watch")
+            self.lbl_img.config(text="图片：正在解码（超大图需数秒）…")
+            self.root.update_idletasks()
+        except Exception:
+            pass
+        try:
+            img, dscale = self._open_rgb_image_safe(path)
         except Exception as ex:
-            messagebox.showerror("错误", f"图片打开失败：\n{ex}")
+            msg = f"图片打开失败：\n{ex}"
+            txt = str(ex).lower()
+            if "decompression bomb" in txt or "exceeds limit" in txt:
+                msg += ("\n\n该图片像素数超过工具上限（约 12 亿像素）。\n"
+                        "请先用 Photoshop / 看图软件把图片另存为较小尺寸，或裁掉不需要的区域后再导入。")
+            elif "memory" in txt:
+                msg += ("\n\n内存不足：请关闭其它占用内存的程序后重试，"
+                        "或用看图软件把图片缩到 1/2 尺寸再导入。")
+            messagebox.showerror("错误", msg)
+            try:
+                self.root.configure(cursor="")
+            except Exception:
+                pass
             return
         self.img = img
         self.img_path = path
         self._reset_view()
         self._reset_align()
-        self.lbl_img.config(text="图片：" + os.path.basename(path) +
-                                 f"   ({img.width}×{img.height})")
+        suffix = f"   ({img.width}×{img.height})"
+        if dscale < 1.0:
+            suffix += f"  已降采样 {int(dscale * 100)}%"
+        self.lbl_img.config(text=_file_label("图片：", os.path.basename(path), suffix, 48))
         self._make_minimap()
+        try:
+            self.root.configure(cursor="")
+        except Exception:
+            pass
         self.root.update_idletasks()
         self._fit_view()
         self.canvas.focus_set()
+        if dscale < 1.0:
+            messagebox.showwarning("提示", "图片像素过多、内存不足，已按 %.0f%% 分辨率载入，"
+                                             "细节精度会略低。" % (dscale * 100))
 
     def load_coords(self, path=None):
         if path is None:
@@ -902,17 +1323,19 @@ class App:
             if not path:
                 return
         try:
-            rows = parse_coord_file(path)
+            rows, headers = parse_coord_file(path)
         except Exception as ex:
             messagebox.showerror("错误", f"坐标文件解析失败：\n{ex}")
             return
         self.coords = rows
+        self.coord_headers = headers
         self.coord_path = path
         self.cur = -1
         self._reset_align()
         self._fill_combos()
         self._fill_table()
-        self.lbl_crd.config(text="坐标：" + os.path.basename(path) + f"   （{len(rows)} 个元件）")
+        self.lbl_crd.config(text=_file_label("坐标：", os.path.basename(path),
+                                             f"   （{len(rows)} 个元件）", 48))
         self._refresh_status()
         self.canvas.focus_set()
 
@@ -1332,9 +1755,9 @@ class App:
         row = self.coords[idx]
         self.entry_remark.delete(0, "end")
         self.entry_remark.insert(0, row["remark"] or "")
-        self.lbl_cur.config(text=row["refdes"])
-        self.lbl_info.config(text="第 %d / %d 个    X=%.3f  Y=%.3f  角度 %.0f°"
-                                  % (idx + 1, n, row["x"], row["y"], row["rot"]))
+        self.lbl_cur.config(text=_elide(row["refdes"], 8))
+        self.lbl_info.config(text=_elide("第 %d / %d 个    X=%.3f  Y=%.3f  角度 %.0f°"
+                                         % (idx + 1, n, row["x"], row["y"], row["rot"]), 46))
         self._refresh_status()
         self._center_on_current()   # 画面中心移到选中点位（整板视野时自动放大到可辨级别）
         self._render()
@@ -1483,10 +1906,17 @@ class App:
             return
         if disp_w <= 0 or disp_h <= 0:
             return
-        crop = self.img.crop((x0, y0, x1, y1))
-        if disp_w < (x1 - x0):                      # 缩小用高质量
+        if x0 == 0 and y0 == 0 and x1 == w and y1 == h:
+            crop = self.img                             # 整板视野：不复制整幅图，省一次大内存拷贝
+        else:
+            crop = self.img.crop((x0, y0, x1, y1))
+        ratio = (x1 - x0) / float(disp_w)               # >1 表示缩小
+        if ratio >= 3.0:
+            # 大倍率缩小（整板视野，3 亿像素级图会缩 10~30 倍）：面积平均 BOX 又快又不糊
+            crop = crop.resize((disp_w, disp_h), Image.Resampling.BOX)
+        elif ratio > 1.0:
             crop = crop.resize((disp_w, disp_h), Image.Resampling.LANCZOS)
-        else:                                       # 放大用快速
+        else:                                           # 放大看细节：双线性，够快
             crop = crop.resize((disp_w, disp_h), Image.Resampling.BILINEAR)
         # 亮度 / 对比度调整（仅作用于显示，不改原始图与坐标）
         _b = self.v_bright.get()
@@ -1632,9 +2062,12 @@ class App:
         self.mm_scale = min(200.0 / w, 120.0 / h)
         self.mm_ox = (200 - w * self.mm_scale) / 2
         self.mm_oy = (120 - h * self.mm_scale) / 2
-        thumb = self.img.resize((max(1, int(w * self.mm_scale)),
-                                 max(1, int(h * self.mm_scale))),
-                                Image.Resampling.LANCZOS)
+        tw, th = max(1, int(w * self.mm_scale)), max(1, int(h * self.mm_scale))
+        # 大图缩到 200×120 是几十上百倍的缩小：先 BOX 面积平均，小图仍走 LANCZOS 保清晰
+        if w * h > 20 * 1000 * 1000:
+            thumb = self.img.resize((tw, th), Image.Resampling.BOX)
+        else:
+            thumb = self.img.resize((tw, th), Image.Resampling.LANCZOS)
         self.mm_img = thumb
         self.mm_photo = ImageTk.PhotoImage(thumb)
 
@@ -1671,17 +2104,86 @@ class App:
         self._render()
 
     # ---------------- 表格 / 状态 ----------------
+    def _orig_has_no(self):
+        """原始表头里是否带序号列（解析阶段已保证缺序号列时自动补"序号"）。"""
+        for h in (self.coord_headers or []):
+            if _header_kind(h) == "no":
+                return True
+        return False
+
+    def _table_spec(self):
+        """按导入文件的原始表头生成表格列（标题与内容都用文件原文）；
+        末尾追加软件用的 结果 / 检查备注 / 确认时间。旧项目无原始数据时回退固定列。"""
+        hs = self.coord_headers or []
+        has_raw = bool(self.coords) and all("raw" in r for r in self.coords)
+        if not hs or not has_raw:
+            return (("no", "refdes", "x", "y", "rot", "mir", "result", "remark", "time"),
+                    ("序号", "位号", "X(mm)", "Y(mm)", "角度", "镜像", "结果", "备注", "确认时间"),
+                    (55, 95, 95, 95, 62, 62, 60, 100, 104))
+        names = _dedupe_names(hs)
+        rmk = "检查备注" if any(n == "备注" for n in names) else "备注"
+        cols = ["c%d" % i for i in range(len(names))] + ["result", "remark", "time"]
+        heads = names + ["结果", rmk, "确认时间"]
+        widths = []
+        for n in names:
+            k = _header_kind(n)
+            if k == "no":
+                widths.append(55)
+            elif k in ("rot", "mir"):
+                widths.append(62)
+            elif k in ("refdes", "x", "y"):
+                widths.append(95)
+            else:                       # 封装 / 不装点 / 备注 等附加列：留够常见机型名长度
+                widths.append(105)
+        widths += [60, 100, 104]      # 结果/备注/确认时间：留窄一点，保证前几列和「结果」不用横向拖动
+        return tuple(cols), tuple(heads), tuple(widths)
+
+    def _row_values(self, r):
+        """按当前列定义取一行显示值（原始列直接显示文件原文）。"""
+        vals = []
+        for c in self._tcols:
+            if c == "no":
+                vals.append(r.get("no", ""))
+            elif c.startswith("c") and c[1:].isdigit():
+                raw = r.get("raw") or []
+                i = int(c[1:])
+                vals.append(raw[i] if i < len(raw) else "")
+            elif c == "refdes":
+                vals.append(r["refdes"])
+            elif c == "x":
+                vals.append("%.3f" % r["x"])
+            elif c == "y":
+                vals.append("%.3f" % r["y"])
+            elif c == "rot":
+                vals.append("%.0f" % r["rot"])
+            elif c == "mir":
+                vals.append(r["mir"])
+            elif c == "result":
+                vals.append(r["result"] or "")
+            elif c == "remark":
+                vals.append(r["remark"] or "")
+            elif c == "time":
+                vals.append(r["time"] or "")
+            else:
+                vals.append("")
+        return tuple(vals)
+
     def _fill_table(self):
         self._loading_tree = True
+        cols, heads, widths = self._table_spec()
+        self._tcols = cols
+        if tuple(self.tree["columns"]) != tuple(cols):
+            self.tree.configure(columns=cols)
+        for c, h, w in zip(cols, heads, widths):
+            self.tree.heading(c, text=h)
+            self.tree.column(c, width=w, minwidth=max(40, int(w * 0.6)),
+                             anchor="w" if c in ("remark", "time") else "center",
+                             stretch=True)
         for it in self.tree.get_children():
             self.tree.delete(it)
         for i, row in enumerate(self.coords):
-            self.tree.insert("", "end", iid=str(i), values=(
-                row["no"], row["refdes"],
-                "%.3f" % row["x"], "%.3f" % row["y"],
-                "%.0f" % row["rot"], row["mir"],
-                row["result"] or "", row["remark"] or ""),
-                tags=(row["result"] or "none",))
+            self.tree.insert("", "end", iid=str(i), values=self._row_values(row),
+                             tags=(row["result"] or "none",))
         self._loading_tree = False
 
     def _update_table_row(self, i):
@@ -1689,17 +2191,15 @@ class App:
             return
         row = self.coords[i]
         iid = self.tree.get_children()[i]
-        self.tree.item(iid, values=(
-            row["no"], row["refdes"], "%.3f" % row["x"], "%.3f" % row["y"],
-            "%.0f" % row["rot"], row["mir"], row["result"] or "", row["remark"] or ""),
-            tags=(row["result"] or "none",))
+        self.tree.item(iid, values=self._row_values(row),
+                       tags=(row["result"] or "none",))
 
     def _refresh_status(self):
         n = len(self.coords)
         ok = sum(1 for r in self.coords if r["result"] == "OK")
         ng = sum(1 for r in self.coords if r["result"] == "NG")
         if n:
-            self.lbl_prog.config(text="已确认 %d / %d   （OK %d ｜ NG %d）" % (ok + ng, n, ok, ng))
+            self.lbl_prog.config(text=_elide("已确认 %d / %d   （OK %d ｜ NG %d）" % (ok + ng, n, ok, ng), 42))
             self.prog["value"] = (ok + ng) / n * 100
         else:
             self.lbl_prog.config(text="")
@@ -1728,8 +2228,18 @@ class App:
             wb = Workbook()
             ws = wb.active
             ws.title = "首检结果"
-            headers = ["序号", "位号", "X(mm)", "Y(mm)", "角度(°)", "面别",
-                       "结果", "NG局部截图", "备注", "确认时间"]
+            # 表头按导入文件的原始列（原样文字，解析阶段已补齐"序号"列）+ 结果/截图/备注/时间
+            hs = self.coord_headers or []
+            has_raw = bool(self.coords) and all("raw" in r for r in self.coords)
+            if hs and has_raw:
+                names = _dedupe_names(hs)
+                rmk_name = "检查备注" if any(n == "备注" for n in names) else "备注"
+                headers = names + ["结果", "NG局部截图", rmk_name, "确认时间"]
+                widths = [14] * len(names) + [8, 30, 20, 18]
+            else:
+                headers = ["序号", "位号", "X(mm)", "Y(mm)", "角度(°)", "面别",
+                           "结果", "NG局部截图", "备注", "确认时间"]
+                widths = [8, 12, 11, 11, 9, 8, 8, 30, 22, 18]
             ws.append(headers)
             hfill = PatternFill("solid", fgColor="D9E1F2")
             for c in range(1, len(headers) + 1):
@@ -1737,18 +2247,41 @@ class App:
                 cell.font = Font(bold=True)
                 cell.alignment = Alignment(horizontal="center", vertical="center")
                 cell.fill = hfill
-            widths = (8, 12, 11, 11, 9, 8, 8, 30, 22, 18)
+            from openpyxl.utils import get_column_letter
             for i, wdt in enumerate(widths, start=1):
-                ws.column_dimensions[chr(64 + i)].width = wdt
+                ws.column_dimensions[get_column_letter(i)].width = wdt
+
+            n_orig = (len(names) if (hs and has_raw) else 6)     # 原始数据列数（含"序号"列）
+            col_res = n_orig + 1                                 # 结果列
+            col_shot = col_res + 1                               # NG 截图列
+
+            def _cv(s):
+                """原始文字转 Excel 值：纯数字转数字，其余保持原文。"""
+                t = str(s).strip()
+                if not t:
+                    return ""
+                if len(t) < 12 and (t.count("-") == 0 or t.startswith("-")):
+                    try:
+                        f = float(t)
+                        return int(f) if f == int(f) else f
+                    except Exception:
+                        return t
+                return t
 
             ng_count = 0
             for i, r in enumerate(self.coords, start=2):
-                ws.append([r["no"], r["refdes"], round(r["x"], 4), round(r["y"], 4),
-                           "%.0f" % r["rot"], r["mir"], r["result"] or "", "",
-                           r["remark"] or "", r["time"] or ""])
+                if hs and has_raw:
+                    raw = list(r.get("raw") or [])
+                    raw = (raw + [""] * n_orig)[:n_orig]
+                    body = [_cv(v) for v in raw]
+                else:
+                    body = [r.get("no", i - 1), r.get("refdes", ""),
+                            round(r.get("x", 0.0), 4), round(r.get("y", 0.0), 4),
+                            "%.0f" % r.get("rot", 0.0), r.get("mir", "")]
+                ws.append(body + [r["result"] or "", "", r["remark"] or "", r["time"] or ""])
                 if r["result"] == "NG":
                     ng_count += 1
-                    res_cell = ws.cell(row=i, column=7)
+                    res_cell = ws.cell(row=i, column=col_res)
                     res_cell.font = Font(bold=True, color="D1242F")
                     # 截取 NG 点位图片局部区域
                     if self.transform is not None and self.img is not None:
@@ -1764,15 +2297,15 @@ class App:
                             hgt = max(1, int(crop.height * wdt / crop.width))
                             crop = crop.resize((wdt, hgt), Image.Resampling.LANCZOS)
                             tmp = os.path.join(_tf.gettempdir(), "ng_shot_%d_%s.png"
-                                               % (i, r["refdes"].replace("/", "_")))
+                                               % (i, str(r["refdes"]).replace("/", "_")))
                             crop.save(tmp, "PNG")
                             xi = XLImage(tmp)
                             xi.width = wdt
                             xi.height = hgt
-                            ws.add_image(xi, "H%d" % i)
+                            ws.add_image(xi, "%s%d" % (get_column_letter(col_shot), i))
                             ws.row_dimensions[i].height = hgt * 0.78
                     else:
-                        ws.cell(row=i, column=8, value="(未对位，无截图)")
+                        ws.cell(row=i, column=col_shot, value="(未对位，无截图)")
             wb.save(path)
         except Exception as ex:
             messagebox.showerror("错误", f"导出失败：\n{ex}")
@@ -1822,6 +2355,7 @@ class App:
                 coord_name=os.path.basename(self.coord_path or ""),
                 cur=self.cur if self.cur >= 0 else 0,
                 coords=[dict(r) for r in self.coords],
+                headers=list(self.coord_headers or []),
                 transform=self.transform,
                 align_refs=list(self.align_refs),
                 align_pts=[list(p) for p in self.align_pts],
@@ -1868,12 +2402,11 @@ class App:
                         break
                 if img_bytes is None:
                     raise ValueError("项目文件中未找到图片数据")
-            img = Image.open(io.BytesIO(img_bytes))
-            img = ImageOps.exif_transpose(img)
-            img = img.convert("RGB")
+            img, _dscale = self._open_rgb_image_safe(io.BytesIO(img_bytes))
             rows = [dict(r) for r in payload["coords"]]
             if not rows:
                 raise ValueError("项目文件中无坐标数据")
+            headers = payload.get("headers") or None
             t = payload.get("transform")
             cur = payload.get("cur", 0)
         except Exception as ex:
@@ -1883,6 +2416,7 @@ class App:
         self.img = img
         self.img_path = os.path.join(os.path.dirname(path), img_name)
         self.coords = rows
+        self.coord_headers = headers
         self.coord_path = path
         self.transform = t
         self.cur = -1
@@ -1894,8 +2428,8 @@ class App:
             ey.delete(0, "end")
         self._fill_combos()
         self._fill_table()
-        self.lbl_img.config(text="图片：" + img_name + f"   ({img.width}×{img.height})")
-        self.lbl_crd.config(text="坐标：%s   （%d 个元件）" % (os.path.basename(path), len(rows)))
+        self.lbl_img.config(text=_file_label("图片：", img_name + f"   ({img.width}×{img.height})", "", 48))
+        self.lbl_crd.config(text=_file_label("坐标：", os.path.basename(path), "   （%d 个元件）" % len(rows), 48))
         self._make_minimap()
         self._reset_view()
         self._refresh_status()
