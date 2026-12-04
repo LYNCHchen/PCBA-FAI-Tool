@@ -1,10 +1,18 @@
-# 排除运行数据与构建产物
-pcba_users.json
-*.pyc
+# ---- Python / 打包产物 ----
 __pycache__/
+*.pyc
 build/
 dist/
 *.spec
 *.log
 .idea/
 .vscode/
+
+# ---- 内部文档，不入库 ----
+HANDOFF.md
+
+# ---- 本地测试素材 / 旧版本快照，不入库 ----
+32.txt
+demo_board.png
+logo_tech.png
+publish/
