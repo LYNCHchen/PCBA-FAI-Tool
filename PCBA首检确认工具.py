@@ -91,14 +91,24 @@ HELP_TEXT = """==================== PCBA 首检确认工具 操作说明 =======
 · 文件自带序号列（NO. / 序号）时直接沿用原列的编号与列名。
 
 【3. 三点对位】（核心）
-· 点「开始对位」进入对位模式，每个点按下面三步操作：
+· 两种模式：「编辑 → 三点对位使用弹窗模式」勾选（默认）= 弹窗模式；取消勾选 = 旧版模式。
+· 旧版模式：点「开始对位」进入对位模式，每个点按下面三步操作：
   1) 在 P1 行输入位号（键盘输入自动补全，或下拉选择），按【回车】确认；
-  2) 移动大图到目标区域，双击图片上该元件位置，X/Y 自动录入 P1 行；
-  3) 再移动大图到下一区域，P2 行输入位号+回车，双击对应点位；P3 同理。
+  2) 移动大图到目标区域，单击/双击图片上该元件位置，X/Y 自动录入 P1 行；
+  3) 再移动大图到下一区域，P2 行输入位号+回车，选中对应点位；P3 同理。
+· 弹窗模式（默认）：点「开始对位」弹出对位小窗（2 列 3 行：选择坐标 | 选择图像点），每点三步：
+  1) 在图片窗口移动/缩放画面，找到目标点位；
+  2) 在弹窗当前行输入位号，按【回车】确认（右列先显示 x，等待选图像点）；
+  3) 在图片上【双击】该元件中心位置，右列变 √，自动跳到下一行；
+  依次完成 3 点后自动计算对位并关闭弹窗。
+· 弹窗不阻塞主窗口：操作过程中可随时滚轮缩放、左键拖动平移画面。
+· 顺序严格：必须“当前行位号回车确认 → 再双击图片”，未按顺序会给出提示，可重做；
+  右键可撤销上一点，弹窗「清理」可全部清空重来，「开始对位」检查还差哪一点。
+· 取消勾选弹窗模式会立即关闭弹窗并清理对位状态，回退到旧版逻辑。
 · 三个点填齐后自动完成对位，程序计算 镜像/旋转/偏移/X-Y 比例。
 · 若图片存在拉伸变形（拍照/扫描常见），自动按仿射变换精确拟合，全部点位对准。
 · 对位完成后显示：镜像（是/否）、旋转角度、X 比例 × Y 比例、三点误差（px）。
-· 「撤销上点」可回退最近一次双击；「清除对位」可重新开始。
+· 「撤销上点」可回退最近一次取点；「清除对位」可重新开始。
 
 【4. 逐个确认】
 · 程序自动定位到第 1 个元件，选中点位自动移动到画面正中心。
@@ -138,7 +148,7 @@ HELP_TEXT = """==================== PCBA 首检确认工具 操作说明 =======
   Ctrl+S     导出结果 XLSX
 
 【联系方式】
-软件开发：林奇    日期：2026-12-03
+软件开发：林奇    日期：2026-12-19
 微信：chenlinwx
 
 ⚠️ 本工具仅供个人学习、工厂内部参考，禁止商用！
@@ -732,7 +742,16 @@ class App:
         self.align_pts = []        # 图片像素坐标
         self.align_confirmed = [False, False, False]   # P1/P2/P3 位号是否已回车确认
         self._pan = None
+        self._pan_job = None       # 拖动时的节流重绘任务（after id）
         self._loading_tree = False
+        # 三点对位弹窗模式状态
+        self._pop_win = None
+        self._pop_entries = []
+        self._pop_marks = []
+        self._pop_hint = None
+        self._pop_refs = ["", "", ""]
+        self._pop_row = 0
+        self._pop_last_click = None
         # 全景图
         self.mm_img = None
         self.mm_photo = None
@@ -742,6 +761,9 @@ class App:
         # 亮度 / 对比度（-100 ~ 100，0 = 原图）；须在 _build_ui 之前定义
         self.v_bright   = tk.IntVar(value=0)
         self.v_contrast = tk.IntVar(value=0)
+        # 三点对位弹窗模式（默认开启；可在「编辑」菜单关闭回退旧版）
+        self.v_align_popup = tk.BooleanVar(
+            value=bool(load_settings().get("align_popup", True)))
 
         self._build_menu()
         self._build_ui()
@@ -775,6 +797,10 @@ class App:
         m_edit.add_command(label="开始对位", command=lambda: self.begin_align())
         m_edit.add_command(label="撤销上点", command=lambda: self.undo_align_pt())
         m_edit.add_command(label="清除对位", command=lambda: self.clear_align())
+        m_edit.add_separator()
+        m_edit.add_checkbutton(label="三点对位使用弹窗模式（取消 = 旧版）",
+                               variable=self.v_align_popup,
+                               command=self._on_align_popup_toggle)
         menubar.add_cascade(label="编辑(U)", menu=m_edit)
 
         m_win = tk.Menu(menubar, tearoff=0)
@@ -820,7 +846,7 @@ class App:
                  font=("Microsoft YaHei UI", 12), fg="#1a6fb5").pack(pady=(0, 22))
 
         info = [
-            ("APP Version:", "  1.6.4 (2026.12.03)"),
+            ("APP Version:", "  1.6.5 (2026.12.19)"),
             ("DB Version:", "  Local Users JSON"),
             ("Copyright:",     " @ 2026 林奇 / 技研新阳有限公司"),
         ]
@@ -1341,6 +1367,7 @@ class App:
 
     # ---------------- 对位 ----------------
     def _reset_align(self):
+        self._pop_close()                  # 任何对位重置都先关掉弹窗，避免残留
         self.transform = None
         self.align_mode = False
         self.align_refs = []
@@ -1541,6 +1568,12 @@ class App:
         if not self.coords:
             messagebox.showinfo("提示", "请先导入坐标文件")
             return
+        if bool(self.v_align_popup.get()):
+            # 弹窗模式：弹出对位小窗，从第 1 点开始按序操作
+            self._popup_begin_align()
+            return
+        # 旧版模式：行为与原逻辑保持一致（先确保弹窗已关闭、无残留状态）
+        self._pop_close()
         refs = [cb.get().strip() for cb in (self.cb1, self.cb2, self.cb3)]
         self.align_refs = refs
         self.align_pts = []
@@ -1558,6 +1591,9 @@ class App:
     def undo_align_pt(self):
         if not self.align_mode:
             return
+        if self._pop_active():
+            self._pop_undo()
+            return
         # 清空最后一个已填写的 P 输入框
         for ex, ey in reversed(((self.e_x1, self.e_y1), (self.e_x2, self.e_y2), (self.e_x3, self.e_y3))):
             if ex.get().strip() or ey.get().strip():
@@ -1573,6 +1609,7 @@ class App:
         self._render()
 
     def clear_align(self):
+        self._pop_close()
         self.align_mode = False
         self._reset_align()
 
@@ -1613,6 +1650,7 @@ class App:
         self.align_mode = False
         self.align_pts = []
         self.cur = -1
+        self._pop_close()                  # 对位完成：弹窗自动消失
         mirror = "是（镜像面）" if t["mirrored"] else "否"
         self._align_status("对位完成：镜像 %s ｜ 旋转 %.2f° ｜ X 比例 %.3f × Y 比例 %.3f px/mm ｜ 三点误差 %.2f px"
                            % (mirror, t["angle_deg"], t["sx"], t["sy"], t["err_px"]), "#1a6fb5")
@@ -1621,12 +1659,495 @@ class App:
         self.canvas.focus_set()
         return True
 
+    # ---------------- 三点对位 · 弹窗模式 ----------------
+    def _on_align_popup_toggle(self):
+        """设置项切换：关闭弹窗模式时立即清理弹窗与对位状态，回退旧版逻辑。"""
+        on = bool(self.v_align_popup.get())
+        save_settings({"align_popup": on})
+        if not on:
+            self.clear_align()
+            self._align_status("已关闭弹窗模式（旧版）：在各行输入位号回车 → 点“开始对位” → 单击图片取点", "#555555")
+        else:
+            self._align_status("已开启弹窗模式：点“开始对位”弹出对位小窗（输入位号回车 → 双击图片取点）", "#1a6fb5")
+
+    def _pop_active(self):
+        w = getattr(self, "_pop_win", None)
+        try:
+            return w is not None and bool(w.winfo_exists())
+        except Exception:
+            return False
+
+    def _pop_close(self):
+        """仅关闭对位弹窗并清掉弹窗内部状态（不改动对位数据）。"""
+        w = getattr(self, "_pop_win", None)
+        self._pop_win = None
+        self._pop_entries = []
+        self._pop_marks = []
+        self._pop_hint = None
+        self._pop_refs = ["", "", ""]
+        self._pop_row = 0
+        self._pop_last_click = None
+        if w is not None:
+            try:
+                if w.winfo_exists():
+                    w.destroy()
+            except Exception:
+                pass
+
+    def _pop_cancel(self):
+        """关闭弹窗（X / Esc）= 取消对位并清空状态，不残留弹窗模式状态。"""
+        self.clear_align()
+
+    def _popup_begin_align(self):
+        """弹窗模式：清空上次状态 → 弹出对位小窗 → 从第 1 点开始。"""
+        self._pop_close()
+        for cb in (self.cb1, self.cb2, self.cb3):
+            cb.set("")
+        for ex, ey in ((self.e_x1, self.e_y1), (self.e_x2, self.e_y2), (self.e_x3, self.e_y3)):
+            ex.delete(0, "end")
+            ey.delete(0, "end")
+        self.align_confirmed = [False, False, False]
+        self.align_refs = []
+        self.align_pts = []
+        self._pop_row = 0
+        self.align_mode = True
+        self._pop_build()
+        self._pop_highlight()
+        self._align_status("弹窗模式：① 移动大图到目标点位 → ② 在弹窗输入位号按回车 → ③ 双击图片上该点中心；依次完成 3 点", COL_WAIT)
+        self._pop_info("从第 1 点开始：先在弹窗输入位号回车，再双击图片上该点中心")
+        self._render()
+        self._pop_focus_current()
+
+    def _pop_build(self):
+        win = tk.Toplevel(self.root)
+        self._pop_win = win
+        win.title("三点对位")
+        # transient 让弹窗始终浮在主窗口上方；【不 grab_set】，操作时可自由拖动 / 缩放图片
+        win.transient(self.root)
+        win.resizable(False, False)
+        win.configure(bg="#f5f5f5")
+        try:
+            if getattr(self, "_icon_img", None) is not None:
+                win.iconphoto(False, self._icon_img)
+        except Exception:
+            pass
+        win.protocol("WM_DELETE_WINDOW", self._pop_cancel)
+        win.bind("<Escape>", lambda e: (self._pop_cancel(), "break")[1])
+
+        wrap = tk.Frame(win, bg="#f5f5f5", padx=10, pady=10)
+        wrap.pack(fill="both", expand=True)
+
+        # 两列表格：选择坐标 | 选择图像点；表头 + 3 行
+        tbl = tk.Frame(wrap, bg="#bdbdbd")
+        tbl.pack(fill="x")
+        tbl.grid_columnconfigure(0, weight=1)
+        tbl.grid_columnconfigure(1, weight=1)
+        for c, txt in enumerate(("选择坐标", "选择图像点")):
+            cell = tk.Frame(tbl, bg="#efefef")
+            cell.grid(row=0, column=c, sticky="nsew",
+                      padx=(0, 1) if c == 0 else 0, pady=(0, 1))
+            tk.Label(cell, text=txt, font=FONT_S, bg="#efefef", fg="#222222",
+                     width=10, pady=4).pack(fill="both", expand=True)
+
+        self._pop_entries = []
+        self._pop_marks = []
+        for k in range(3):
+            cell_l = tk.Frame(tbl, bg="#ffffff")
+            cell_l.grid(row=k + 1, column=0, sticky="nsew", padx=(0, 1), pady=(0, 1))
+            ent = tk.Entry(cell_l, width=10, justify="center", font=("Consolas", 11),
+                           relief="flat", bd=0, highlightthickness=0, bg="#ffffff",
+                           readonlybackground="#ffffff", fg="#222222")
+            ent.pack(fill="both", expand=True, ipady=5, padx=1, pady=1)
+            ent.bind("<Return>", lambda e, i=k: self._pop_confirm_ref(i))
+            ent.bind("<KeyRelease>", lambda e, i=k: self._pop_autocomplete(i))
+            ent.bind("<Double-Button-1>", lambda e, i=k: self._pop_unlock_ref(i))
+            ent.bind("<Button-1>", lambda e, i=k: self._pop_click_row(i))
+            self._pop_entries.append(ent)
+
+            cell_r = tk.Frame(tbl, bg="#ffffff")
+            cell_r.grid(row=k + 1, column=1, sticky="nsew", pady=(0, 1))
+            lab = tk.Label(cell_r, text="x", font=("Consolas", 11, "bold"),
+                           bg="#ffffff", fg="#333333", width=10, pady=6)
+            lab.pack(fill="both", expand=True)
+            self._pop_marks.append(lab)
+
+        # 行内提示（不弹模态框打断操作，错误用红色；同时同步到主界面状态栏）
+        self._pop_hint = tk.Label(wrap, text="", font=("Microsoft YaHei UI", 8),
+                                  bg="#f5f5f5", fg="#666666", justify="left", anchor="w",
+                                  height=2, wraplength=232)
+        self._pop_hint.pack(fill="x", pady=(6, 4))
+
+        btns = tk.Frame(wrap, bg="#f5f5f5")
+        btns.pack(fill="x")
+        ttk.Button(btns, text="清理", width=7, command=self._pop_clear).pack(side="left")
+        ttk.Button(btns, text="开始对位", width=9, command=self._pop_execute).pack(side="right")
+
+        # 位置：贴近画布右上角，并限制在屏幕工作区内（不超出可视区）
+        win.update_idletasks()
+        pw, ph = win.winfo_reqwidth(), win.winfo_reqheight()
+        sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
+        try:
+            cx, cy = self.canvas.winfo_rootx(), self.canvas.winfo_rooty()
+            cw = max(self.canvas.winfo_width(), 400)
+        except Exception:
+            cx, cy, cw = 80, 80, 800
+        x = cx + cw - pw - 28
+        y = cy + 28
+        x = max(0, min(x, sw - pw - 8))
+        y = max(0, min(y, sh - ph - 80))
+        win.geometry("+%d+%d" % (x, y))
+
+    def _pop_sync_align_state(self):
+        """把弹窗行状态同步到画布标记/计算所用的 align_refs / align_pts。"""
+        self.align_refs = [self._pop_refs[k] if self.align_confirmed[k] else "" for k in range(3)]
+        self.align_pts = [p for p in self._read_align_partial() if p]
+
+    def _pop_info(self, text):
+        """弹窗行内普通提示（蓝色）+ 主界面状态栏。"""
+        self._align_status(text, "#1a6fb5")
+        if self._pop_active() and self._pop_hint is not None:
+            try:
+                self._pop_hint.configure(text=text, fg="#1a6fb5")
+            except Exception:
+                pass
+
+    def _pop_error(self, text):
+        """弹窗行内错误提示（红色 + 提示音）：不阻塞，用户可直接重试。"""
+        self._align_status(text, "#c0392b")
+        if self._pop_active() and self._pop_hint is not None:
+            try:
+                self._pop_hint.configure(text=text, fg="#c0392b")
+            except Exception:
+                pass
+        try:
+            self.root.bell()
+        except Exception:
+            pass
+
+    def _pop_highlight(self):
+        """刷新弹窗 3 行外观：当前行淡紫高亮；已有图像点显示 √；未开始行只读。"""
+        if not self._pop_active():
+            return
+        cur = self._pop_row
+        pts = self._read_align_partial()
+        for i in range(3):
+            ent = self._pop_entries[i]
+            lab = self._pop_marks[i]
+            if pts[i] is not None:
+                bg = "#f4f4f4"
+                ent.configure(state="normal", bg=bg, readonlybackground=bg, fg="#1a7f37")
+                ent.delete(0, "end")
+                ent.insert(0, self._pop_refs[i])
+                ent.configure(state="readonly")
+                lab.configure(text="√", fg="#1a9e4b")
+            elif i == cur and cur <= 2:
+                bg = "#d9d2f2"              # 当前行淡紫（参考图1）
+                ent.configure(state="normal", bg=bg, readonlybackground=bg, fg="#222222")
+                if self.align_confirmed[i]:
+                    ent.delete(0, "end")
+                    ent.insert(0, self._pop_refs[i])
+                    ent.configure(state="readonly")
+                else:
+                    ent.configure(state="normal")
+                lab.configure(text="x", fg="#333333")
+            else:
+                bg = "#ffffff"
+                ent.configure(state="normal", bg=bg, readonlybackground=bg, fg="#888888")
+                ent.delete(0, "end")
+                ent.configure(state="readonly")
+                lab.configure(text="x", fg="#333333")
+
+    def _pop_focus_current(self):
+        """焦点交给当前行位号输入框（已确认则交给画布等待双击）。"""
+        if not self._pop_active():
+            return
+        try:
+            self._pop_win.lift()
+        except Exception:
+            pass
+        i = self._pop_row
+        if i > 2 or self.align_confirmed[i]:
+            self.canvas.focus_set()
+            return
+        try:
+            ent = self._pop_entries[i]
+            ent.focus_force()
+            ent.icursor("end")
+        except Exception:
+            pass
+
+    def _pop_click_row(self, i):
+        """点击非当前行（只读）时给出顺序提示，不改变任何状态。"""
+        if not self._pop_active():
+            return
+        cur = self._pop_row
+        if i == cur:
+            if self.align_confirmed[i]:
+                self._pop_info(f"P{i+1} 位号 {self._pop_refs[i]} 已确认：请双击图片上该点中心；"
+                               "若位号填错可双击此处重新输入")
+            return
+        if i < cur:
+            self._pop_info(f"第 {i+1} 点已完成；如需重做请先右键撤销上点，或点“清理”重新开始")
+        else:
+            self._pop_info(f"请按顺序操作：先完成第 {cur+1} 点（输入位号回车 → 双击图片对应点位）")
+
+    def _pop_autocomplete(self, i):
+        """弹窗位号输入自动补全（精确匹配优先，补全部分高亮，回车确认）。"""
+        if not self._pop_active() or not self.coords:
+            return
+        if i != self._pop_row or self.align_confirmed[i]:
+            return
+        ent = self._pop_entries[i]
+        if str(ent.cget("state")) != "normal":
+            return
+        txt = ent.get()
+        if not txt:
+            return
+        up = txt.upper()
+        for r in self.coords:
+            if r["refdes"].upper() == up:
+                return
+        for r in self.coords:
+            ref = r["refdes"]
+            if ref.upper().startswith(up) and len(ref) > len(txt):
+                ent.delete(0, "end")
+                ent.insert(0, ref)
+                ent.icursor("end")
+                try:
+                    ent.selection_range(len(txt), "end")
+                except Exception:
+                    pass
+                return
+
+    def _pop_confirm_ref(self, i):
+        """弹窗当前行：回车确认位号 → 校验后等待双击图片取点。"""
+        if not self._pop_active():
+            return "break"
+        if i != self._pop_row:
+            cur = self._pop_row
+            self._pop_error(f"请按顺序先完成第 {cur+1} 点，再操作第 {i+1} 点")
+            return "break"
+        if self.align_confirmed[i]:
+            self._pop_info(f"P{i+1} 位号 {self._pop_refs[i]} 已确认：请直接双击图片上该点中心位置")
+            self.canvas.focus_set()
+            return "break"
+        ent = self._pop_entries[i]
+        txt = ent.get().strip()
+        if not txt:
+            self._pop_error(f"请先在第 {i+1} 行输入位号（如 D4），再按回车确认")
+            return "break"
+        row = self._find_ref(txt)
+        if row is None:
+            self._pop_error(f"位号 “{txt}” 不在坐标文件中，请检查后重新输入")
+            try:
+                ent.focus_set()
+                ent.selection_range(0, "end")
+            except Exception:
+                pass
+            return "break"
+        ref = row["refdes"]
+        for k in range(3):
+            if k != i and self.align_confirmed[k] and self._pop_refs[k].upper() == ref.upper():
+                self._pop_error(f"位号 {ref} 已在第 {k+1} 点使用过，请换一个不同的位号")
+                try:
+                    ent.focus_set()
+                    ent.selection_range(0, "end")
+                except Exception:
+                    pass
+                return "break"
+        self._pop_refs[i] = ref
+        self.align_confirmed[i] = True
+        (self.cb1, self.cb2, self.cb3)[i].set(ref)
+        self._pop_sync_align_state()
+        self._pop_highlight()
+        self._pop_last_click = None
+        self._align_status(
+            f"P{i+1} 位号 {ref} 已确认 ✓  请在图片上【双击】{ref} 的中心位置完成第 {i+1} 点", "#1a6fb5")
+        self._pop_info(f"P{i+1} 位号 {ref} 已确认 ✓  请在图片上双击 {ref} 的中心位置")
+        self.canvas.focus_set()
+        self._render()
+        return "break"
+
+    def _pop_unlock_ref(self, i):
+        """双击弹窗当前行位号：重新输入（仅当该行还没选图像点时允许）。"""
+        if not self._pop_active() or i != self._pop_row:
+            return
+        if not self.align_confirmed[i]:
+            return
+        if self._read_align_partial()[i] is not None:
+            self._pop_info("该点已完成；如需修改请先右键撤销上点，或点“清理”重新开始")
+            return
+        self.align_confirmed[i] = False
+        self._pop_refs[i] = ""
+        (self.cb1, self.cb2, self.cb3)[i].set("")
+        self._pop_sync_align_state()
+        self._pop_highlight()
+        self._pop_info(f"请重新输入第 {i+1} 点位号，按回车确认")
+        try:
+            ent = self._pop_entries[i]
+            ent.focus_set()
+            ent.selection_range(0, "end")
+        except Exception:
+            pass
+
+    def _pop_handle_click(self, e):
+        """弹窗模式下的画布单击/双击：只有双击才选点（单击只记录，不影响拖动）。"""
+        now = time.time()
+        lc = self._pop_last_click
+        if (lc is not None and now - lc[0] <= 0.6
+                and abs(e.x - lc[1]) <= 10 and abs(e.y - lc[2]) <= 10):
+            self._pop_last_click = None
+            self._pop_pick_point(e.x, e.y)
+        else:
+            self._pop_last_click = (now, e.x, e.y)
+            cur = self._pop_row
+            if cur <= 2 and not self.align_confirmed[cur]:
+                self._pop_info(f"请在弹窗第 {cur+1} 行输入位号并按回车确认，再双击图片对应点位")
+            elif cur <= 2:
+                self._pop_info(f"请【双击】图片上 {self._pop_refs[cur]} 的中心位置完成第 {cur+1} 点")
+
+    def _pop_pick_point(self, cx, cy):
+        """双击画布：为当前行录入图像点；严格按 位号确认 → 双击 的顺序。"""
+        if not (self.align_mode and self._pop_active()):
+            return
+        i = self._pop_row
+        if i > 2:
+            return
+        if not self.align_confirmed[i]:
+            self._pop_error(f"请先在弹窗第 {i+1} 行输入位号并按回车确认，再双击图片对应点位")
+            return
+        ix, iy = self._canvas_to_img(cx, cy)
+        self._fill_align_entry(i, ix, iy)
+        self._pop_sync_align_state()
+        if i < 2:
+            self._pop_row = i + 1
+            self._pop_highlight()
+            ref = self._pop_refs[i]
+            nxt = i + 2
+            self._align_status(
+                f"第 {i+1} 点（{ref}）图像点已选 ✓  请在第 {nxt} 行输入 P{nxt} 位号并回车，再双击图片对应点位（右键可撤销上点）",
+                "#1a6fb5")
+            self._pop_info(f"第 {i+1} 点已完成 ✓  请在下一行输入 P{nxt} 位号并回车，再双击图片对应点位")
+            self._pop_focus_current()
+            self._render()
+        else:
+            # 第 3 点完成 → 先校验三个图像点是否过于集中/共线，再自动计算对位；成功则弹窗消失
+            pts = self._read_align_partial()
+            if any(p is None for p in pts) or self._pts_degenerate(pts):
+                self.e_x3.delete(0, "end")
+                self.e_y3.delete(0, "end")
+                self._pop_sync_align_state()
+                self._pop_highlight()
+                self._pop_error("三个图像点过于集中或重合（几乎在一条线上），无法计算：请重新双击第 3 点（或右键撤销、点“清理”重来）")
+                self._pop_focus_current()
+                self._render()
+                return
+            ok = self.compute_align()
+            if ok:
+                self._pop_close()
+            else:
+                # 三点过于集中等（如 CAD 位号本身共线）：撤回本次双击的第 3 点，允许重新双击
+                self.e_x3.delete(0, "end")
+                self.e_y3.delete(0, "end")
+                self._pop_sync_align_state()
+                self._pop_highlight()
+                self._pop_error("三点过于集中或重合，无法计算：请重新双击第 3 点（或右键撤销、点“清理”重来）")
+                self._pop_focus_current()
+                self._render()
+
+    @staticmethod
+    def _pts_degenerate(pts):
+        """三个图像点重合 / 过近 / 共线时，仿射变换无解（返回 True）。"""
+        try:
+            (x1, y1), (x2, y2), (x3, y3) = pts
+        except Exception:
+            return True
+        area2 = abs((x2 - x1) * (y3 - y1) - (x3 - x1) * (y2 - y1))   # 2×三角形面积
+        dmin = min(math.hypot(x2 - x1, y2 - y1),
+                   math.hypot(x3 - x2, y3 - y2),
+                   math.hypot(x1 - x3, y1 - y3))
+        return dmin < 8.0 or area2 < 400.0
+
+    def _pop_undo(self):
+        """弹窗模式右键：撤销最近一次图像点（保留该行位号，可重新双击）。"""
+        if not self._pop_active():
+            return
+        pts = self._read_align_partial()
+        k = -1
+        for i in (2, 1, 0):
+            if pts[i] is not None:
+                k = i
+                break
+        if k < 0:
+            self._pop_info("当前没有已选图像点可撤销：请先在弹窗输入位号并回车，再双击图片取点")
+            return
+        ex, ey = ((self.e_x1, self.e_y1), (self.e_x2, self.e_y2), (self.e_x3, self.e_y3))[k]
+        ex.delete(0, "end")
+        ey.delete(0, "end")
+        self._pop_row = k
+        self._pop_last_click = None
+        self._pop_sync_align_state()
+        self._pop_highlight()
+        ref = self._pop_refs[k]
+        self._align_status(
+            f"已撤销第 {k+1} 点的图像点：请在图片上重新双击 {ref} 的中心位置（双击弹窗位号可改位号）", COL_WAIT)
+        self._pop_info(f"已撤销第 {k+1} 点的图像点：请重新双击 {ref} 的中心位置")
+        self._render()
+        self._pop_focus_current()
+
+    def _pop_clear(self):
+        """弹窗「清理」：清空 3 行位号与图像点，回到第 1 点重新操作。"""
+        if not self._pop_active():
+            return
+        for k in range(3):
+            self._pop_refs[k] = ""
+            (self.cb1, self.cb2, self.cb3)[k].set("")
+            ex, ey = ((self.e_x1, self.e_y1), (self.e_x2, self.e_y2), (self.e_x3, self.e_y3))[k]
+            ex.delete(0, "end")
+            ey.delete(0, "end")
+            ent = self._pop_entries[k]
+            ent.configure(state="normal")
+            ent.delete(0, "end")
+        self.align_confirmed = [False, False, False]
+        self.align_refs = []
+        self.align_pts = []
+        self._pop_row = 0
+        self._pop_last_click = None
+        self._pop_highlight()
+        self._align_status("已清理：请在弹窗第 1 行输入 P1 位号并按回车确认，再双击图片对应点位", COL_WAIT)
+        self._pop_info("已清理：从第 1 点重新开始（输入位号回车 → 双击图片点位）")
+        self._render()
+        self._pop_focus_current()
+
+    def _pop_execute(self):
+        """弹窗「开始对位」：三点齐全则计算；未齐则明确提示还差哪一步。"""
+        if not self._pop_active():
+            return
+        if not self.align_mode:
+            self._pop_close()
+            return
+        i = self._pop_row
+        if i > 2:
+            if self.compute_align():
+                self._pop_close()
+            return
+        if not self.align_confirmed[i]:
+            self._pop_error(f"第 {i+1} 点未完成：请先在弹窗第 {i+1} 行输入位号并按回车确认")
+            self._pop_focus_current()
+        else:
+            self._pop_error(f"第 {i+1} 点未完成：请移动图片后，双击图片上 {self._pop_refs[i]} 的中心位置")
+            self.canvas.focus_set()
+
     # ---------------- 画布事件 ----------------
     def _canvas_to_img(self, x, y):
         return ((x - self.ox) / self.zoom, (y - self.oy) / self.zoom)
 
     def _on_press(self, e):
         if self.align_mode:
+            if self._pop_active():
+                # 弹窗模式：按下只准备平移（长按拖动画面），单击/双击在松开时判定
+                self._pan = (e.x, e.y, self.ox, self.oy, False)
+                return
             now = time.time()
             if (now - getattr(self, "_last_align_ts", 0.0)) < 0.4:
                 return                       # 双击的第二次按下：忽略，防止重复填点
@@ -1658,18 +2179,54 @@ class App:
                 return i
         return -1
 
+    _CLICK_SLOP = 4        # 按下后位移 ≤ 4px 仍算单击（不算拖动）
+    _PAN_RENDER_MS = 16    # 拖动时重绘节流间隔：最多约 60 帧/秒
+
     def _on_drag(self, e):
-        if self._pan:
-            x0, y0, ox0, oy0, _ = self._pan
-            self.ox = ox0 + (e.x - x0)
-            self.oy = oy0 + (e.y - y0)
-            self._pan = (x0, y0, self.ox, self.oy, True)
-            self._render()
+        """左键拖动平移：只更新偏移量 + 预约一次节流重绘（跟手：
+        事件处理保持 O(1)，不会因渲染慢而积压出一串旧坐标，鼠标停下画面就停）。"""
+        if not self._pan:
+            return
+        x0, y0, ox0, oy0, moved = self._pan
+        dx, dy = e.x - x0, e.y - y0
+        if not moved and abs(dx) <= self._CLICK_SLOP and abs(dy) <= self._CLICK_SLOP:
+            return
+        self.ox = ox0 + dx
+        self.oy = oy0 + dy
+        self._pan = (x0, y0, ox0, oy0, True)
+        if self._pan_job is None:
+            self._pan_job = self.root.after(self._PAN_RENDER_MS, self._flush_pan_render)
+
+    def _flush_pan_render(self):
+        """节流重绘：始终用当前最新的 ox/oy 画一帧（拖动中快速采样，松手后再出高清帧）。"""
+        self._pan_job = None
+        if self._pan is None:
+            return                           # 已松手：松手后不再改变画面位置
+        self._render(fast=True)
+
+    def _cancel_pan_job(self):
+        if self._pan_job is not None:
+            try:
+                self.root.after_cancel(self._pan_job)
+            except Exception:
+                pass
+            self._pan_job = None
 
     def _on_release(self, e):
-        if self._pan and not self._pan[4]:
-            self._click_select(e)
+        self._cancel_pan_job()
+        pan = self._pan
         self._pan = None
+        if pan is None:
+            return
+        if pan[4]:
+            # 拖动结束：按最终位置补一帧高质量画面（位置之后不再变化）
+            self._render()
+            return
+        if self.align_mode:
+            if self._pop_active():
+                self._pop_handle_click(e)   # 弹窗模式：单击记录、双击选点
+            return
+        self._click_select(e)
 
     def _click_select(self, e):
         if self.transform is None:
@@ -1697,7 +2254,10 @@ class App:
 
     def _on_right(self, e):
         if self.align_mode:
-            self.undo_align_pt()
+            if self._pop_active():
+                self._pop_undo()
+            else:
+                self.undo_align_pt()
 
     def _on_motion(self, e):
         if self.align_mode:
@@ -1881,7 +2441,7 @@ class App:
             self.select(idx)
 
     # ---------------- 渲染 ----------------
-    def _render(self):
+    def _render(self, fast=False):
         if self.img is None:
             return
         cw = self.canvas.winfo_width()
@@ -1897,12 +2457,17 @@ class App:
         x1 = min(w, int(math.ceil((cw - self.ox) / self.zoom)))
         y1 = min(h, int(math.ceil((ch - self.oy) / self.zoom)))
         if x1 <= x0 or y1 <= y0:
+            # 视口完全移出图片范围：清空画面，避免停在旧帧造成“画面滞后”的错觉
+            if self._photo is not None or self.canvas.find_all():
+                self._photo = None
+                self.canvas.delete("all")
+            self._update_minimap()
             return
         disp_w = int(round((x1 - x0) * self.zoom))
         disp_h = int(round((y1 - y0) * self.zoom))
         if max(disp_w, disp_h) > 20000:            # 防止超大内存分配
             self.zoom *= 20000 / max(disp_w, disp_h)
-            self._render()
+            self._render(fast=fast)
             return
         if disp_w <= 0 or disp_h <= 0:
             return
@@ -1915,7 +2480,9 @@ class App:
             # 大倍率缩小（整板视野，3 亿像素级图会缩 10~30 倍）：面积平均 BOX 又快又不糊
             crop = crop.resize((disp_w, disp_h), Image.Resampling.BOX)
         elif ratio > 1.0:
-            crop = crop.resize((disp_w, disp_h), Image.Resampling.LANCZOS)
+            # 拖动中的中间帧用 BILINEAR 抢帧率；松手后自动补一帧 LANCZOS 高清
+            crop = crop.resize((disp_w, disp_h),
+                               Image.Resampling.BILINEAR if fast else Image.Resampling.LANCZOS)
         else:                                           # 放大看细节：双线性，够快
             crop = crop.resize((disp_w, disp_h), Image.Resampling.BILINEAR)
         # 亮度 / 对比度调整（仅作用于显示，不改原始图与坐标）
@@ -2421,6 +2988,7 @@ class App:
         self.transform = t
         self.cur = -1
         self.align_mode = False
+        self._pop_close()
         self.align_refs = list(payload.get("align_refs") or [])
         self.align_pts = [tuple(p) for p in (payload.get("align_pts") or [])]
         for ex, ey in ((self.e_x1, self.e_y1), (self.e_x2, self.e_y2), (self.e_x3, self.e_y3)):
@@ -2459,6 +3027,31 @@ def main():
     root.state("zoomed")   # 主程序窗口直接最大化
     root.mainloop()
 
+
+# ---------------- 本机设置（pcba_settings.json，与 exe 同目录） ----------------
+def _settings_path():
+    import sys
+    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+    if getattr(sys, "frozen", False):
+        base = os.path.dirname(sys.executable)
+    return os.path.join(base, "pcba_settings.json")
+
+def load_settings():
+    try:
+        with open(_settings_path(), "r", encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+def save_settings(patch):
+    try:
+        d = load_settings()
+        d.update(patch)
+        with open(_settings_path(), "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
 
 # ---------------- 用户登录 / 权限 ----------------
 DEFAULT_USERS = {
