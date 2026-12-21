@@ -9,13 +9,13 @@ Windows 桌面程序，Python 3 + Tkinter + Pillow，无需其他第三方依赖
   2. 导入按顺序排列的元件坐标文件（制表符 / 逗号 / 空格等分隔，自动识别表头）
   3. 三点对位：在图片上点击 3 个元件的位置，自动计算整体镜像 / 旋转 / 偏移 / 比例
   4. 严格按照坐标文件顺序手动逐个确认（合格 / 不合格）
-  5. ↑ / ↓ 方向键：上一步 / 下一步（跳转时当前未判定点位自动判合格 OK）
+  5. ↑ / ↓ 方向键：上一步 / 下一步（查看即判定：跳到的未判定点位立即记为合格 OK）
   6. 中心十字标、丝印位号、旋转指示、已检标记等均可独立显示 / 隐藏
   7. 结果一键导出 XLSX（NG 点位自动附局部截图）
   8. 项目导入 / 导出：图片 + 坐标 + 对位参数 + 检查进度打包为 .pba，可再次导入直接使用
 
 快捷键：
-  ↑ / ↓           上一步 / 下一步（当前看过的点位自动记为合格 OK）
+  ↑ / ↓           上一步 / 下一步（跳到的未判定点位立即记为合格 OK）
   Enter            合格（OK）并自动下一步
   空格             不合格（NG）并自动下一步
   Esc              取消对位 / 取消选择
@@ -112,6 +112,8 @@ HELP_TEXT = """==================== PCBA 首检确认工具 操作说明 =======
 
 【4. 逐个确认】
 · 程序自动定位到第 1 个元件，选中点位自动移动到画面正中心。
+· 查看即判定：列表点击 / 搜索定位 / 图片单击点选 / ↑↓ 上下步跳到某个点位后，
+  该点位已显示在画面中心，立即记为合格（OK）并同步把列表该行变绿（已判 NG 的不覆盖）。
 · 合格：按 ↓ 方向键即可——看过的点位自动记为合格（OK）并跳到下一个；
   也可按 Enter 或点「合格 OK」按钮。
 · 不合格：按空格键或点「不合格 NG」按钮，可在备注框写明原因。
@@ -139,7 +141,7 @@ HELP_TEXT = """==================== PCBA 首检确认工具 操作说明 =======
 · 适合：中途休息/换电脑继续、同板复检、把任务交给同事。
 
 【快捷键一览】
-  ↑ / ↓      上一步 / 下一步（未判定点自动记 OK）
+  ↑ / ↓      上一步 / 下一步（跳到的点位立即记 OK，列表同步变绿）
   Enter      合格 OK 并自动下一步
   空格        不合格 NG 并自动下一步
   Esc        取消三点对位 / 取消当前选择
@@ -148,7 +150,7 @@ HELP_TEXT = """==================== PCBA 首检确认工具 操作说明 =======
   Ctrl+S     导出结果 XLSX
 
 【联系方式】
-软件开发：林奇    日期：2026-12-19
+软件开发：林奇    日期：2026-12-21
 微信：chenlinwx
 
 ⚠️ 本工具仅供个人学习、工厂内部参考，禁止商用！
@@ -846,7 +848,7 @@ class App:
                  font=("Microsoft YaHei UI", 12), fg="#1a6fb5").pack(pady=(0, 22))
 
         info = [
-            ("APP Version:", "  1.6.5 (2026.12.19)"),
+            ("APP Version:", "  1.6.6 (2026.12.21)"),
             ("DB Version:", "  Local Users JSON"),
             ("Copyright:",     " @ 2026 林奇 / 技研新阳有限公司"),
         ]
@@ -1734,27 +1736,34 @@ class App:
         win.protocol("WM_DELETE_WINDOW", self._pop_cancel)
         win.bind("<Escape>", lambda e: (self._pop_cancel(), "break")[1])
 
-        wrap = tk.Frame(win, bg="#f5f5f5", padx=10, pady=10)
+        # 固定尺寸：外层容器锁定宽高（pack_propagate(False)）+ 显式 geometry，
+        # 提示文字长短、位号长短变化都不会把弹窗撑大/缩窄（v1.6.6 修复尺寸跳动）
+        POP_W, POP_H = 276, 252
+        outer = tk.Frame(win, width=POP_W, height=POP_H, bg="#f5f5f5")
+        outer.pack(fill="both", expand=True)
+        outer.pack_propagate(False)
+        wrap = tk.Frame(outer, bg="#f5f5f5", padx=10, pady=10)
         wrap.pack(fill="both", expand=True)
+        wrap.pack_propagate(False)
 
         # 两列表格：选择坐标 | 选择图像点；表头 + 3 行
         tbl = tk.Frame(wrap, bg="#bdbdbd")
         tbl.pack(fill="x")
-        tbl.grid_columnconfigure(0, weight=1)
-        tbl.grid_columnconfigure(1, weight=1)
+        tbl.grid_columnconfigure(0, weight=1, uniform="popcol")
+        tbl.grid_columnconfigure(1, weight=1, uniform="popcol")
         for c, txt in enumerate(("选择坐标", "选择图像点")):
             cell = tk.Frame(tbl, bg="#efefef")
             cell.grid(row=0, column=c, sticky="nsew",
                       padx=(0, 1) if c == 0 else 0, pady=(0, 1))
             tk.Label(cell, text=txt, font=FONT_S, bg="#efefef", fg="#222222",
-                     width=10, pady=4).pack(fill="both", expand=True)
+                     pady=4).pack(fill="both", expand=True)
 
         self._pop_entries = []
         self._pop_marks = []
         for k in range(3):
             cell_l = tk.Frame(tbl, bg="#ffffff")
             cell_l.grid(row=k + 1, column=0, sticky="nsew", padx=(0, 1), pady=(0, 1))
-            ent = tk.Entry(cell_l, width=10, justify="center", font=("Consolas", 11),
+            ent = tk.Entry(cell_l, width=8, justify="center", font=("Consolas", 11),
                            relief="flat", bd=0, highlightthickness=0, bg="#ffffff",
                            readonlybackground="#ffffff", fg="#222222")
             ent.pack(fill="both", expand=True, ipady=5, padx=1, pady=1)
@@ -1767,24 +1776,26 @@ class App:
             cell_r = tk.Frame(tbl, bg="#ffffff")
             cell_r.grid(row=k + 1, column=1, sticky="nsew", pady=(0, 1))
             lab = tk.Label(cell_r, text="x", font=("Consolas", 11, "bold"),
-                           bg="#ffffff", fg="#333333", width=10, pady=6)
+                           bg="#ffffff", fg="#333333", width=8, pady=6)
             lab.pack(fill="both", expand=True)
             self._pop_marks.append(lab)
 
-        # 行内提示（不弹模态框打断操作，错误用红色；同时同步到主界面状态栏）
-        self._pop_hint = tk.Label(wrap, text="", font=("Microsoft YaHei UI", 8),
-                                  bg="#f5f5f5", fg="#666666", justify="left", anchor="w",
-                                  height=2, wraplength=232)
-        self._pop_hint.pack(fill="x", pady=(6, 4))
-
+        # 底部按钮行贴底
         btns = tk.Frame(wrap, bg="#f5f5f5")
-        btns.pack(fill="x")
+        btns.pack(side="bottom", fill="x")
         ttk.Button(btns, text="清理", width=7, command=self._pop_clear).pack(side="left")
         ttk.Button(btns, text="开始对位", width=9, command=self._pop_execute).pack(side="right")
 
+        # 行内提示（不弹模态框打断操作，错误用红色；同时同步到主界面状态栏）
+        # 固定 3 行高度 + 固定换行宽度：文字长短只影响内容，不影响弹窗尺寸，也不截断
+        self._pop_hint = tk.Label(wrap, text="", font=("Microsoft YaHei UI", 8),
+                                  bg="#f5f5f5", fg="#666666", justify="left", anchor="nw",
+                                  height=3, wraplength=POP_W - 24)
+        self._pop_hint.pack(side="bottom", fill="x", pady=(6, 4))
+
         # 位置：贴近画布右上角，并限制在屏幕工作区内（不超出可视区）
         win.update_idletasks()
-        pw, ph = win.winfo_reqwidth(), win.winfo_reqheight()
+        pw, ph = POP_W, POP_H
         sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
         try:
             cx, cy = self.canvas.winfo_rootx(), self.canvas.winfo_rooty()
@@ -1795,7 +1806,7 @@ class App:
         y = cy + 28
         x = max(0, min(x, sw - pw - 8))
         y = max(0, min(y, sh - ph - 80))
-        win.geometry("+%d+%d" % (x, y))
+        win.geometry("%dx%d+%d+%d" % (pw, ph, x, y))
 
     def _pop_sync_align_state(self):
         """把弹窗行状态同步到画布标记/计算所用的 align_refs / align_pts。"""
@@ -2313,6 +2324,14 @@ class App:
             self._save_remark_internal()
         self.cur = idx
         row = self.coords[idx]
+        # 查看即判定（v1.6.6）：通过列表点击 / 搜索定位 / 图片点选 / 上下步 / 自动定位跳到某点位后，
+        # 该点位已经显示在画面中心，立即把尚未判定的点位记为合格 OK，并刷新列表颜色；
+        # 已判 NG 的点位保持不变（不会被自动覆盖）。
+        auto_ok = False
+        if self.transform is not None and self.img is not None and row["result"] is None:
+            row["result"] = "OK"
+            row["time"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            auto_ok = True
         self.entry_remark.delete(0, "end")
         self.entry_remark.insert(0, row["remark"] or "")
         self.lbl_cur.config(text=_elide(row["refdes"], 8))
@@ -2321,6 +2340,8 @@ class App:
         self._refresh_status()
         self._center_on_current()   # 画面中心移到选中点位（整板视野时自动放大到可辨级别）
         self._render()
+        if auto_ok:
+            self._update_table_row(idx)     # 同步刷新列表中的结果文字与 OK 颜色标识
         # 表格跟随（防重入：避免 selection_set 与 <<TreeviewSelect>> 互相触发）
         iid = self.tree.get_children()[idx]
         self._loading_tree = True
