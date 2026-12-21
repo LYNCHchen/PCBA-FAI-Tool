@@ -9,13 +9,13 @@ Windows 桌面程序，Python 3 + Tkinter + Pillow，无需其他第三方依赖
   2. 导入按顺序排列的元件坐标文件（制表符 / 逗号 / 空格等分隔，自动识别表头）
   3. 三点对位：在图片上点击 3 个元件的位置，自动计算整体镜像 / 旋转 / 偏移 / 比例
   4. 严格按照坐标文件顺序手动逐个确认（合格 / 不合格）
-  5. ↑ / ↓ 方向键：上一步 / 下一步（查看即判定：跳到的未判定点位立即记为合格 OK）
+  5. ↑ / ↓ 方向键：上一步 / 下一步（确认当前点位 OK 后切换，到达的点位待确认）
   6. 中心十字标、丝印位号、旋转指示、已检标记等均可独立显示 / 隐藏
   7. 结果一键导出 XLSX（NG 点位自动附局部截图）
   8. 项目导入 / 导出：图片 + 坐标 + 对位参数 + 检查进度打包为 .pba，可再次导入直接使用
 
 快捷键：
-  ↑ / ↓           上一步 / 下一步（跳到的未判定点位立即记为合格 OK）
+  ↑ / ↓           上一步 / 下一步（确认当前点位 OK 后切换）
   Enter            合格（OK）并自动下一步
   空格             不合格（NG）并自动下一步
   Esc              取消对位 / 取消选择
@@ -112,17 +112,21 @@ HELP_TEXT = """==================== PCBA 首检确认工具 操作说明 =======
 
 【4. 逐个确认】
 · 程序自动定位到第 1 个元件，选中点位自动移动到画面正中心。
-· 查看即判定：列表点击 / 搜索定位 / 图片单击点选 / ↑↓ 上下步跳到某个点位后，
-  该点位已显示在画面中心，立即记为合格（OK）并同步把列表该行变绿（已判 NG 的不覆盖）。
-· 合格：按 ↓ 方向键即可——看过的点位自动记为合格（OK）并跳到下一个；
-  也可按 Enter 或点「合格 OK」按钮。
-· 不合格：按空格键或点「不合格 NG」按钮，可在备注框写明原因。
+· 确认后才判定（v1.6.7）：仅仅选中 / 画面显示点位只是“待确认”，不会自动判合格、也不会打勾；
+  只有操作者实际查看并确认后才记为 OK / NG 并打勾（已检标记开启时显示绿 ✓ / 红 ✗）：
+  · 合格：按 ↓ / ↑ 方向键（确认当前点位 OK 后切到下一个）、或 Enter、或点「合格 OK」按钮；
+  · 不合格：按空格键或点「不合格 NG」按钮，可在备注框写明原因。
+· 列表点击 / 搜索定位 / 图片单击点选只是把画面跳到该点位待查看，不会自动标记为已检。
 · 已判定为 NG 的点位不会被方向键自动覆盖。
 · ↑ 上一步 / ↓ 下一步（在图片区域、空白处均有效；焦点在备注框或表格内时方向键让位）。
 
 【5. 显示开关】（功能设置区）
-· 中心十字标 / 丝印位号 / 旋转指示 / 已检标记 / 显示全部点位：
-  均可独立勾选显示或隐藏，避免遮挡元件目视检查。
+· 默认开启：中心十字、丝印位号；默认关闭：方框、旋转指示、已检标记、显示全部点位，
+  均可按需勾选显示或隐藏，避免遮挡元件目视检查。
+· 丝印位号字号：在「丝印位号」选项旁的「字号」数值框输入或点上下增减按钮（6~48），
+  调整后画面中的位号文字字号实时变化（自动保存到 pcba_settings.json）。
+· 丝印位号位置微调：在图片区域按住 Ctrl + 左键拖动，所有位号文字跟着鼠标整体移动，
+  松手自动保存；「窗口 → 重置丝印位号位置」可一键还原默认位置。
 · 右侧点位列表与大图区域之间的分隔条可用鼠标左右拖动，自由调整宽度。
 · 功能区搜索框：输入位号可直接跳转到对应点位。
 · 底部功能区尺寸固定：无论打开图片、开始对位还是提示文字变长，四个区块的
@@ -141,10 +145,11 @@ HELP_TEXT = """==================== PCBA 首检确认工具 操作说明 =======
 · 适合：中途休息/换电脑继续、同板复检、把任务交给同事。
 
 【快捷键一览】
-  ↑ / ↓      上一步 / 下一步（跳到的点位立即记 OK，列表同步变绿）
+  ↑ / ↓      上一步 / 下一步（确认当前点位 OK 后切换，到达的点位待确认）
   Enter      合格 OK 并自动下一步
   空格        不合格 NG 并自动下一步
   Esc        取消三点对位 / 取消当前选择
+  Ctrl+拖动   移动丝印位号文字位置（整体微调）
   Ctrl+O     打开图片
   Ctrl+I     导入坐标
   Ctrl+S     导出结果 XLSX
@@ -720,6 +725,9 @@ def _file_label(prefix, name, suffix, units):
 class App:
     current_user = "-"
     current_role = "user"
+    _LABEL_SIZE_MIN = 6        # 丝印位号字号范围与默认值
+    _LABEL_SIZE_MAX = 48
+    _CTRL_MASK = 0x0004        # 鼠标事件 state 的 Ctrl 位
 
     def __init__(self, root):
         self.root = root
@@ -745,6 +753,7 @@ class App:
         self.align_confirmed = [False, False, False]   # P1/P2/P3 位号是否已回车确认
         self._pan = None
         self._pan_job = None       # 拖动时的节流重绘任务（after id）
+        self._lbl_drag = None      # Ctrl+拖动丝印位号：记录拖动起点与初始偏移
         self._loading_tree = False
         # 三点对位弹窗模式状态
         self._pop_win = None
@@ -763,9 +772,21 @@ class App:
         # 亮度 / 对比度（-100 ~ 100，0 = 原图）；须在 _build_ui 之前定义
         self.v_bright   = tk.IntVar(value=0)
         self.v_contrast = tk.IntVar(value=0)
+        _st = load_settings()
+        # 丝印位号：字号（6~48）与整体位置偏移（屏幕像素，Ctrl+左键拖动微调），持久化到 pcba_settings.json
+        try:
+            _lsz = int(_st.get("label_size", 11))
+        except Exception:
+            _lsz = 11
+        self._label_size = max(self._LABEL_SIZE_MIN, min(self._LABEL_SIZE_MAX, _lsz))
+        try:
+            self._label_off = [int(_st.get("label_dx", 0)), int(_st.get("label_dy", 0))]
+        except Exception:
+            self._label_off = [0, 0]
+        self.v_label_size = tk.StringVar(value=str(self._label_size))
         # 三点对位弹窗模式（默认开启；可在「编辑」菜单关闭回退旧版）
         self.v_align_popup = tk.BooleanVar(
-            value=bool(load_settings().get("align_popup", True)))
+            value=bool(_st.get("align_popup", True)))
 
         self._build_menu()
         self._build_ui()
@@ -809,6 +830,8 @@ class App:
         m_win.add_command(label="复位整板视图", command=lambda: self._fit_view())
         m_win.add_command(label="放大", command=lambda: self._zoom_center(1.25))
         m_win.add_command(label="缩小", command=lambda: self._zoom_center(0.8))
+        m_win.add_separator()
+        m_win.add_command(label="重置丝印位号位置", command=lambda: self._reset_label_off())
         menubar.add_cascade(label="窗口(W)", menu=m_win)
 
         m_user = tk.Menu(menubar, tearoff=0)
@@ -848,7 +871,7 @@ class App:
                  font=("Microsoft YaHei UI", 12), fg="#1a6fb5").pack(pady=(0, 22))
 
         info = [
-            ("APP Version:", "  1.6.6 (2026.12.21)"),
+            ("APP Version:", "  1.6.7 (2026.12.21)"),
             ("DB Version:", "  Local Users JSON"),
             ("Copyright:",     " @ 2026 林奇 / 技研新阳有限公司"),
         ]
@@ -1159,28 +1182,41 @@ class App:
         self.v_box   = tk.BooleanVar(value=False)
         self.v_label = tk.BooleanVar(value=True)
         self.v_rot   = tk.BooleanVar(value=False)
-        self.v_done  = tk.BooleanVar(value=True)
+        # v1.6.7：默认只勾「中心十字」+「丝印位号」，其余显示选项默认关闭
+        self.v_done  = tk.BooleanVar(value=False)
         self.v_all   = tk.BooleanVar(value=False)
         cb4 = ttk.Frame(f4)
         cb4.grid(row=0, column=0, sticky="w")
         ttk.Checkbutton(cb4, text="中心十字", variable=self.v_cross,
-                        command=self._render).grid(row=0, column=0, sticky="w", padx=(0, 10))
+                        command=self._refresh_overlays).grid(row=0, column=0, sticky="w", padx=(0, 4))
         ttk.Checkbutton(cb4, text="方框", variable=self.v_box,
-                        command=self._render).grid(row=0, column=1, sticky="w", padx=(0, 10))
+                        command=self._refresh_overlays).grid(row=0, column=1, sticky="w", padx=(0, 4))
         ttk.Checkbutton(cb4, text="丝印位号", variable=self.v_label,
-                        command=self._render).grid(row=0, column=2, sticky="w", padx=(0, 10))
+                        command=self._refresh_overlays).grid(row=0, column=2, sticky="w", padx=(0, 2))
+        # 丝印位号字号调节：数值输入框 + 上下增减按钮（Spinbox），改动即时重画标注（实时生效）
+        sz = ttk.Frame(cb4)
+        sz.grid(row=0, column=3, sticky="w", padx=(0, 4))
+        ttk.Label(sz, text="字号", font=FONT_S).pack(side="left")
+        self.sp_label_size = ttk.Spinbox(sz, from_=self._LABEL_SIZE_MIN, to=self._LABEL_SIZE_MAX,
+                                         increment=1, width=3, font=FONT_MONO, justify="center",
+                                         textvariable=self.v_label_size,
+                                         command=self._apply_label_size)
+        self.sp_label_size.pack(side="left", padx=(3, 0))
+        self.sp_label_size.bind("<Return>", lambda e: (self._apply_label_size(), "break")[1])
+        self.sp_label_size.bind("<FocusOut>", lambda e: self._apply_label_size())
+        self.sp_label_size.bind("<KeyRelease>", self._on_label_size_key)
         ttk.Checkbutton(cb4, text="旋转指示", variable=self.v_rot,
-                        command=self._render).grid(row=0, column=3, sticky="w")
+                        command=self._refresh_overlays).grid(row=1, column=0, sticky="w", padx=(0, 4), pady=(2, 0))
         ttk.Checkbutton(cb4, text="已检标记(OK绿/NG红)", variable=self.v_done,
-                        command=self._render).grid(row=1, column=0, columnspan=2, sticky="w", padx=(0, 10))
+                        command=self._refresh_overlays).grid(row=1, column=1, columnspan=2, sticky="w", padx=(0, 4), pady=(2, 0))
         ttk.Checkbutton(cb4, text="显示全部点位", variable=self.v_all,
-                        command=self._render).grid(row=1, column=2, sticky="w")
+                        command=self._refresh_overlays).grid(row=1, column=3, sticky="w", pady=(2, 0))
         f6 = ttk.Frame(f4)
         f6.grid(row=1, column=0, sticky="ew", pady=(4, 0))
         f6.grid_columnconfigure(0, weight=1)
         ttk.Button(f6, text="导出结果 XLSX（NG 附截图）", command=self.export_xlsx).grid(row=0, column=0, sticky="ew")
         ttk.Button(f6, text="操作说明", command=self.show_help).grid(row=0, column=1, sticky="ew", padx=(6, 0))
-        ttk.Label(f6, text="↑/↓ 上一步/下一步（看过的点自动判 OK）   空格=NG   Enter=OK\n滚轮缩放   左键拖动平移   右键撤销对位点",
+        ttk.Label(f6, text="↑/↓ 上一步/下一步（确认 OK 后切换）  空格=NG  Enter=OK\n滚轮缩放  左键拖动平移  Ctrl+拖动移动丝印位号    右键撤销对位点",
                   font=FONT_S, foreground="#777777", justify="left").grid(row=1, column=0, columnspan=2, sticky="w", pady=(2, 0))
 
     def _on_layout_first(self, e=None):
@@ -1228,6 +1264,49 @@ class App:
         self.lbl_info.config(text=keep[3])
         self.lbl_prog.config(text=keep[4])
         self.root.update_idletasks()
+
+    def _refresh_overlays(self):
+        """只重画标注层（不动底图）：字号 / 位号偏移 / 显示选项切换时即时生效且不卡。"""
+        if self.img is None:
+            return
+        try:
+            self.canvas.delete("ovl")
+            self._draw_overlays()
+        except Exception:
+            pass
+
+    def _apply_label_size(self):
+        """丝印位号字号：解析输入框数值并限制在 6~48，立即重画标注并保存设置。"""
+        raw = str(self.v_label_size.get()).strip()
+        try:
+            v = int(float(raw))
+        except Exception:
+            v = self._label_size
+        v = max(self._LABEL_SIZE_MIN, min(self._LABEL_SIZE_MAX, v))
+        changed = (v != self._label_size) or (raw != str(v))
+        self._label_size = v
+        if raw != str(v):
+            self.v_label_size.set(str(v))
+        if changed:
+            save_settings({"label_size": v})
+            self._refresh_overlays()
+
+    def _on_label_size_key(self, e):
+        """字号输入框实时输入：输入合法数字立即生效（不等到回车）；回车/失焦时再兜底校正。"""
+        if e is not None and getattr(e, "keysym", "") in ("Up", "Down", "Return"):
+            return
+        raw = str(self.v_label_size.get()).strip()
+        if raw.isdigit():
+            v = int(raw)
+            if self._LABEL_SIZE_MIN <= v <= self._LABEL_SIZE_MAX and v != self._label_size:
+                self._label_size = v
+                self._refresh_overlays()
+
+    def _reset_label_off(self):
+        """菜单「重置丝印位号位置」：位号文字偏移归零。"""
+        self._label_off = [0, 0]
+        save_settings({"label_dx": 0, "label_dy": 0})
+        self._refresh_overlays()
 
     def _bind(self):
         root = self.root
@@ -2181,6 +2260,10 @@ class App:
                 self._align_status(f"P{k + 1} 已录入 ✓  接着在 P{k + 2} 行选好位号，双击图片对应点位（右键可撤销）", COL_WAIT)
             self._render()
             return
+        # Ctrl + 左键拖动：移动丝印位号文字的整体位置（个性化微调，松手保存）
+        if (getattr(e, "state", 0) & self._CTRL_MASK) and self.img is not None:
+            self._lbl_drag = (e.x, e.y, self._label_off[0], self._label_off[1])
+            return
         self._pan = (e.x, e.y, self.ox, self.oy, False)
 
     def _next_align_row(self):
@@ -2196,6 +2279,11 @@ class App:
     def _on_drag(self, e):
         """左键拖动平移：只更新偏移量 + 预约一次节流重绘（跟手：
         事件处理保持 O(1)，不会因渲染慢而积压出一串旧坐标，鼠标停下画面就停）。"""
+        if self._lbl_drag is not None:
+            x0, y0, bx, by = self._lbl_drag
+            self._label_off = [bx + (e.x - x0), by + (e.y - y0)]
+            self._refresh_overlays()
+            return
         if not self._pan:
             return
         x0, y0, ox0, oy0, moved = self._pan
@@ -2225,6 +2313,11 @@ class App:
 
     def _on_release(self, e):
         self._cancel_pan_job()
+        if self._lbl_drag is not None:
+            self._lbl_drag = None
+            save_settings({"label_dx": int(self._label_off[0]), "label_dy": int(self._label_off[1])})
+            self._refresh_overlays()
+            return
         pan = self._pan
         self._pan = None
         if pan is None:
@@ -2324,14 +2417,8 @@ class App:
             self._save_remark_internal()
         self.cur = idx
         row = self.coords[idx]
-        # 查看即判定（v1.6.6）：通过列表点击 / 搜索定位 / 图片点选 / 上下步 / 自动定位跳到某点位后，
-        # 该点位已经显示在画面中心，立即把尚未判定的点位记为合格 OK，并刷新列表颜色；
-        # 已判 NG 的点位保持不变（不会被自动覆盖）。
-        auto_ok = False
-        if self.transform is not None and self.img is not None and row["result"] is None:
-            row["result"] = "OK"
-            row["time"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            auto_ok = True
+        # 已检标记逻辑（v1.6.7 修正）：仅“选中 / 画面显示”不自动打勾，未主动查看确认的点位保持待确认；
+        # 只有操作者实际确认后才判 OK/NG（Enter / 「合格 OK」或 ↑↓ 切换 = 确认当前点；空格 = NG）。
         self.entry_remark.delete(0, "end")
         self.entry_remark.insert(0, row["remark"] or "")
         self.lbl_cur.config(text=_elide(row["refdes"], 8))
@@ -2340,8 +2427,6 @@ class App:
         self._refresh_status()
         self._center_on_current()   # 画面中心移到选中点位（整板视野时自动放大到可辨级别）
         self._render()
-        if auto_ok:
-            self._update_table_row(idx)     # 同步刷新列表中的结果文字与 OK 颜色标识
         # 表格跟随（防重入：避免 selection_set 与 <<TreeviewSelect>> 互相触发）
         iid = self.tree.get_children()[idx]
         self._loading_tree = True
@@ -2620,9 +2705,12 @@ class App:
                     hy = ey + 5 * math.sin(ang + d)
                     self.canvas.create_line(ex, ey, hx, hy, fill="#39c5ff", width=2, tags=("ovl",))
             if show_label and (is_cur or show_all):
-                self._text_outline(sx + L + 5, sy - L - 5, row["refdes"],
+                # 字号可实时调节（v1.6.7），位置可 Ctrl+拖动整体微调（_label_off，屏幕像素）
+                lsz = self._label_size
+                lox, loy = self._label_off
+                self._text_outline(sx + L + 5 + lox, sy - L - 5 + loy, row["refdes"],
                                    COL_CUR if is_cur else COL_LABEL,
-                                   ("Microsoft YaHei UI", 11 if is_cur else 9, "bold" if is_cur else "normal"))
+                                   ("Microsoft YaHei UI", lsz, "bold" if is_cur else "normal"))
             if show_done and res:
                 m = L + 5
                 if res == "OK":
