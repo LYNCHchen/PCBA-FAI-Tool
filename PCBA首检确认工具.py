@@ -157,6 +157,7 @@ HELP_TEXT = """==================== PCBA 首检确认工具 操作说明 =======
 【联系方式】
 软件开发：林奇    日期：2026-12-24
 微信：chenlinwx
+图文版说明（带标注截图）：菜单「帮助 → 图文使用说明」
 
 ⚠️ 本工具仅供个人学习、工厂内部参考，禁止商用！
 """
@@ -848,7 +849,8 @@ class App:
         menubar.add_cascade(label="我的账户", menu=m_user)
 
         m_help = tk.Menu(menubar, tearoff=0)
-        m_help.add_command(label="操作说明", command=lambda: self.show_help())
+        m_help.add_command(label="图文使用说明", command=lambda: self.show_help_guide())
+        m_help.add_command(label="文字版操作说明", command=lambda: self.show_help())
         m_help.add_command(label="关于", command=lambda: self._about_dialog())
         menubar.add_cascade(label="帮助", menu=m_help)
 
@@ -872,7 +874,7 @@ class App:
                  font=("Microsoft YaHei UI", 12), fg="#1a6fb5").pack(pady=(0, 22))
 
         info = [
-            ("APP Version:", "  1.6.8 (2026.12.24)"),
+            ("APP Version:", "  1.7.0 (2026.12.24)"),
             ("DB Version:", "  Local Users JSON"),
             ("Copyright:",     " @ 2026 林奇 / 技研新阳有限公司"),
         ]
@@ -3035,6 +3037,189 @@ class App:
         content = HELP_TEXT
         txt.insert("1.0", content)
         txt.configure(state="disabled")
+
+    # ---------------- 图文使用说明（v1.7.0：帮助 → 图文使用说明） ----------------
+    def show_help_guide(self):
+        """图文使用说明窗口：读取同源《图文使用说明.md》，内嵌标注截图渲染到滚动页面。
+        资源缺失（如未打包 md / 图片）时自动回退到纯文字版操作说明。"""
+        import re
+        import sys
+        base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+        md_path = os.path.join(base, "图文使用说明.md")
+        if not os.path.isfile(md_path):
+            self.show_help()
+            return
+        try:
+            with open(md_path, "r", encoding="utf-8") as f:
+                md = f.read()
+        except Exception:
+            self.show_help()
+            return
+        # 单实例：已打开则提到前台
+        win = getattr(self, "_guide_win", None)
+        if win is not None:
+            try:
+                if win.winfo_exists():
+                    win.deiconify(); win.lift(); win.focus_force()
+                    return
+            except Exception:
+                pass
+        sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+        ww = min(1180, max(820, sw - 80))
+        wh = min(880, max(560, sh - 100))
+        win = tk.Toplevel(self.root)
+        self._guide_win = win
+        win.title("图文使用说明 - PCBA 首检确认工具")
+        win.geometry("%dx%d+%d+%d" % (ww, wh, max(0, (sw - ww) // 2), max(0, (sh - wh) // 2)))
+        win.minsize(720, 480)
+        win.configure(bg="#ffffff")
+
+        bar = tk.Frame(win, bg="#1f6feb")
+        bar.pack(fill="x")
+        tk.Label(bar, text="PCBA 首检确认工具 · 图文使用说明", bg="#1f6feb", fg="#ffffff",
+                 font=("Microsoft YaHei UI", 13, "bold"), padx=16, pady=9).pack(side="left")
+        tk.Label(bar, text="菜单「帮助 → 图文使用说明」可随时打开", bg="#1f6feb", fg="#dbe9ff",
+                 font=FONT_S).pack(side="right", padx=14)
+
+        foot = tk.Frame(win, bg="#f5f7fa")
+        foot.pack(side="bottom", fill="x")
+        tk.Frame(win, bg="#e5e7eb", height=1).pack(side="bottom", fill="x")
+        ttk.Button(foot, text="文字版操作说明", command=self.show_help).pack(side="left", padx=12, pady=7)
+        ttk.Button(foot, text="关闭", command=win.destroy).pack(side="right", padx=12, pady=7)
+
+        body = tk.Frame(win, bg="#ffffff")
+        body.pack(fill="both", expand=True)
+        txt = tk.Text(body, wrap="word", bg="#ffffff", fg="#24292f", bd=0,
+                      highlightthickness=0, padx=42, pady=16, cursor="arrow",
+                      font=("Microsoft YaHei UI", 12))
+        sb = ttk.Scrollbar(body, orient="vertical", command=txt.yview)
+        txt.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        txt.pack(side="left", fill="both", expand=True)
+
+        txt.tag_configure("h1", font=("Microsoft YaHei UI", 22, "bold"), foreground="#111827",
+                          spacing1=4, spacing3=14)
+        txt.tag_configure("h2", font=("Microsoft YaHei UI", 16, "bold"), foreground="#1f6feb",
+                          spacing1=22, spacing3=8)
+        txt.tag_configure("h3", font=("Microsoft YaHei UI", 13, "bold"), foreground="#24292f",
+                          spacing1=12, spacing3=6)
+        txt.tag_configure("p", font=("Microsoft YaHei UI", 12), foreground="#24292f",
+                          lmargin1=2, lmargin2=2, spacing1=2, spacing3=8)
+        txt.tag_configure("li", font=("Microsoft YaHei UI", 12), foreground="#24292f",
+                          lmargin1=30, lmargin2=52, spacing3=5)
+        txt.tag_configure("img", justify="center", spacing1=10, spacing3=2)
+        txt.tag_configure("cap", font=("Microsoft YaHei UI", 10), foreground="#6b7280",
+                          justify="center", spacing3=16)
+        txt.tag_configure("bold", font=("Microsoft YaHei UI", 12, "bold"))
+        txt.tag_configure("code", font=("Consolas", 11), background="#f1f3f5")
+
+        inline_re = re.compile(r"(\*\*[^*]+?\*\*|`[^`]+`)")
+        img_re = re.compile(r"^!\[(.*?)\]\((.+?)\)\s*$")
+        num_re = re.compile(r"^(\d+)\.\s+(.*)$")
+        photos = []
+        self._guide_photos = photos
+        max_w = max(520, ww - 150)
+
+        def emit_inline(s, tags):
+            for part in inline_re.split(s):
+                if not part:
+                    continue
+                if part.startswith("**") and part.endswith("**") and len(part) > 4:
+                    txt.insert("end", part[2:-2], tuple(tags) + ("bold",))
+                elif part.startswith("`") and part.endswith("`") and len(part) > 2:
+                    txt.insert("end", part[1:-1], tuple(tags) + ("code",))
+                else:
+                    txt.insert("end", part, tuple(tags))
+
+        def emit_heading(s, tag):
+            emit_inline(s, (tag,))
+            txt.insert("end", "\n", (tag,))
+
+        lines = md.splitlines()
+        i = 0
+        while i < len(lines):
+            s = lines[i].strip()
+            i += 1
+            if not s:
+                continue
+            if s.startswith("### "):
+                emit_heading(s[4:].strip(), "h3"); continue
+            if s.startswith("## "):
+                emit_heading(s[3:].strip(), "h2"); continue
+            if s.startswith("# "):
+                emit_heading(s[2:].strip(), "h1"); continue
+            m = img_re.match(s)
+            if m:
+                alt, rel = m.group(1).strip(), m.group(2).strip().replace("\\", "/")
+                p = rel if os.path.isabs(rel) else os.path.join(base, rel)
+                shown = False
+                try:
+                    if os.path.isfile(p):
+                        im = Image.open(p)
+                        im.load()
+                        if im.width > max_w:
+                            nh = max(1, int(round(im.height * max_w / im.width)))
+                            im = im.resize((max_w, nh), Image.Resampling.LANCZOS)
+                        ph = ImageTk.PhotoImage(im)
+                        photos.append(ph)
+                        st = txt.index("end-1c")
+                        txt.image_create("end", image=ph)
+                        txt.tag_add("img", st, "end-1c")
+                        txt.insert("end", "\n")
+                        shown = True
+                except Exception:
+                    shown = False
+                if alt:
+                    if shown:
+                        emit_inline(alt, ("cap",))
+                        txt.insert("end", "\n", ("cap",))
+                    else:
+                        emit_inline("（图片缺失：%s）" % alt, ("cap",))
+                        txt.insert("end", "\n", ("cap",))
+                continue
+            if s.startswith("- "):
+                txt.insert("end", "•  ", ("li",))
+                emit_inline(s[2:].strip(), ("li",))
+                txt.insert("end", "\n", ("li",))
+                continue
+            m = num_re.match(s)
+            if m:
+                txt.insert("end", "%s.  " % m.group(1), ("li",))
+                emit_inline(m.group(2).strip(), ("li",))
+                txt.insert("end", "\n", ("li",))
+                continue
+            # 普通段落：合并连续文本行
+            buf = [s]
+            while i < len(lines):
+                t = lines[i].strip()
+                if (not t or t.startswith("#") or t.startswith("- ")
+                        or img_re.match(t) or num_re.match(t)):
+                    break
+                buf.append(t)
+                i += 1
+            emit_inline(" ".join(buf), ("p",))
+            txt.insert("end", "\n", ("p",))
+
+        txt.configure(state="disabled")
+
+        def _scroll(delta_units):
+            txt.yview_scroll(delta_units, "units")
+            return "break"
+
+        def _wheel(e):
+            txt.yview_scroll(int(-e.delta / 120) * 3, "units")
+            return "break"
+
+        txt.bind("<MouseWheel>", _wheel)
+        txt.bind("<Up>", lambda e: _scroll(-2))
+        txt.bind("<Down>", lambda e: _scroll(2))
+        txt.bind("<Prior>", lambda e: _scroll(-max(3, txt.winfo_height() // 22)))
+        txt.bind("<Next>", lambda e: _scroll(max(3, txt.winfo_height() // 22)))
+        txt.bind("<Home>", lambda e: (txt.yview_moveto(0.0), "break")[1])
+        txt.bind("<End>", lambda e: (txt.yview_moveto(1.0), "break")[1])
+        txt.focus_set()
+        for w in (txt,):
+            w.bind("<Button-1>", lambda e: w.focus_set())
 
     # ---------------- 项目导入 / 导出（图片+坐标+对位参数+进度） ----------------
     def export_project(self):
