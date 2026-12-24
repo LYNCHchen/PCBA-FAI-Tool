@@ -112,11 +112,11 @@ HELP_TEXT = """==================== PCBA 首检确认工具 操作说明 =======
 
 【4. 逐个确认】
 · 程序自动定位到第 1 个元件，选中点位自动移动到画面正中心。
-· 确认后才判定（v1.6.7）：仅仅选中 / 画面显示点位只是“待确认”，不会自动判合格、也不会打勾；
-  只有操作者实际查看并确认后才记为 OK / NG 并打勾（已检标记开启时显示绿 ✓ / 红 ✗）：
-  · 合格：按 ↓ / ↑ 方向键（确认当前点位 OK 后切到下一个）、或 Enter、或点「合格 OK」按钮；
-  · 不合格：按空格键或点「不合格 NG」按钮，可在备注框写明原因。
-· 列表点击 / 搜索定位 / 图片单击点选只是把画面跳到该点位待查看，不会自动标记为已检。
+· 跳点位查看即判合格（v1.6.8）：操作者主动跳到某点位查看——列表点击 / 搜索定位 / 图片单击点选——
+  该点位立即记为合格（OK）并写入确认时间，列表该行同步变绿显示 OK（已判 NG 的点位不覆盖，未对位前不误判）。
+· 仅程序自动到达（对位完成自动定位第 1 点 / ↑↓ 切换后到达的下一个点 / 导入项目定位）保持“待确认”，
+  不自动打勾；按 ↓ / ↑ 切换或 Enter /「合格 OK」确认当前点后记为 OK，空格 /「不合格 NG」记为 NG；
+  已检标记开启时，已确认点位在元件旁显示绿 ✓ / 红 ✗。
 · 已判定为 NG 的点位不会被方向键自动覆盖。
 · ↑ 上一步 / ↓ 下一步（在图片区域、空白处均有效；焦点在备注框或表格内时方向键让位）。
 
@@ -155,7 +155,7 @@ HELP_TEXT = """==================== PCBA 首检确认工具 操作说明 =======
   Ctrl+S     导出结果 XLSX
 
 【联系方式】
-软件开发：林奇    日期：2026-12-21
+软件开发：林奇    日期：2026-12-24
 微信：chenlinwx
 
 ⚠️ 本工具仅供个人学习、工厂内部参考，禁止商用！
@@ -755,6 +755,7 @@ class App:
         self._pan_job = None       # 拖动时的节流重绘任务（after id）
         self._lbl_drag = None      # Ctrl+拖动丝印位号：记录拖动起点与初始偏移
         self._loading_tree = False
+        self._tree_prog_sel = None   # select() 程序同步表格选中时记下的 iid，用于忽略它触发的 <<TreeviewSelect>>
         # 三点对位弹窗模式状态
         self._pop_win = None
         self._pop_entries = []
@@ -871,7 +872,7 @@ class App:
                  font=("Microsoft YaHei UI", 12), fg="#1a6fb5").pack(pady=(0, 22))
 
         info = [
-            ("APP Version:", "  1.6.7 (2026.12.21)"),
+            ("APP Version:", "  1.6.8 (2026.12.24)"),
             ("DB Version:", "  Local Users JSON"),
             ("Copyright:",     " @ 2026 林奇 / 技研新阳有限公司"),
         ]
@@ -1216,7 +1217,7 @@ class App:
         f6.grid_columnconfigure(0, weight=1)
         ttk.Button(f6, text="导出结果 XLSX（NG 附截图）", command=self.export_xlsx).grid(row=0, column=0, sticky="ew")
         ttk.Button(f6, text="操作说明", command=self.show_help).grid(row=0, column=1, sticky="ew", padx=(6, 0))
-        ttk.Label(f6, text="↑/↓ 上一步/下一步（确认 OK 后切换）  空格=NG  Enter=OK\n滚轮缩放  左键拖动平移  Ctrl+拖动移动丝印位号    右键撤销对位点",
+        ttk.Label(f6, text="↑/↓ 切换(确认OK)  跳点位查看即判OK  空格=NG  Enter=OK\n滚轮缩放  左键拖动平移  Ctrl+拖动移动丝印位号    右键撤销对位点",
                   font=FONT_S, foreground="#777777", justify="left").grid(row=1, column=0, columnspan=2, sticky="w", pady=(2, 0))
 
     def _on_layout_first(self, e=None):
@@ -1609,7 +1610,7 @@ class App:
         if idx is None:
             messagebox.showinfo("提示", f"未找到位号 {txt}")
             return
-        self.select(idx)
+        self.select(idx, viewed=True)
         self.canvas.focus_set()
 
     def _search_dialog(self):
@@ -2343,7 +2344,7 @@ class App:
             if d < bd:
                 bd, best = d, i
         if best is not None and bd <= 30:
-            self.select(best)
+            self.select(best, viewed=True)
 
     def _on_wheel(self, e):
         if self.img is None:
@@ -2408,7 +2409,7 @@ class App:
         self.ox = self.oy = 0.0
 
     # ---------------- 导航与确认 ----------------
-    def select(self, idx):
+    def select(self, idx, viewed=False):
         if not self.coords:
             return
         n = len(self.coords)
@@ -2417,8 +2418,11 @@ class App:
             self._save_remark_internal()
         self.cur = idx
         row = self.coords[idx]
-        # 已检标记逻辑（v1.6.7 修正）：仅“选中 / 画面显示”不自动打勾，未主动查看确认的点位保持待确认；
-        # 只有操作者实际确认后才判 OK/NG（Enter / 「合格 OK」或 ↑↓ 切换 = 确认当前点；空格 = NG）。
+        # 跳点位查看（v1.6.8）：操作者主动跳转查看该点位（列表点击 / 搜索定位 / 图片单击点选）后，
+        # 立即记为合格 OK 并同步刷新列表颜色与进度；已判 NG 等已有结果的点位保持不变；
+        # 未对位前（transform / img 缺失）不误判；↑↓ 自动到达的点位不在此判，仍需确认。
+        if viewed:
+            self._mark_viewed(idx, rerender=False)
         self.entry_remark.delete(0, "end")
         self.entry_remark.insert(0, row["remark"] or "")
         self.lbl_cur.config(text=_elide(row["refdes"], 8))
@@ -2433,6 +2437,7 @@ class App:
         self.tree.see(iid)
         cur_sel = self.tree.selection()
         if not cur_sel or cur_sel[0] != iid:
+            self._tree_prog_sel = iid    # 这是程序同步选中，不是用户跳点位，忽略其 <<TreeviewSelect>>
             self.tree.selection_set(iid)
         self._loading_tree = False
 
@@ -2454,6 +2459,24 @@ class App:
             self.zoom = max(self.zoom, fit * 6.0)
         self.ox = cw / 2 - px * self.zoom
         self.oy = ch / 2 - py * self.zoom
+
+    def _mark_viewed(self, idx, rerender=True):
+        """跳点位查看判定（v1.6.8）：把 idx 点位立即记为合格 OK 并刷新列表颜色 / 进度。
+        已判定（OK/NG）的点位不覆盖；未对位前不误判；返回是否本次新判了 OK。"""
+        if self.transform is None or self.img is None:
+            return False
+        if not (0 <= idx < len(self.coords)):
+            return False
+        row = self.coords[idx]
+        if row["result"] is not None:
+            return False
+        row["result"] = "OK"
+        row["time"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        self._update_table_row(idx)
+        self._refresh_status()
+        if rerender and idx == self.cur:
+            self._render()
+        return True
 
     def _auto_ok_if_pending(self):
         """方向键跳转时：当前点位若尚未判定，视为已目视检查过 → 自动判合格（OK）。"""
@@ -2541,10 +2564,17 @@ class App:
             return
         sel = self.tree.selection()
         if sel:
-            idx = int(sel[0])
-            if idx == self.cur:
+            iid = sel[0]
+            if iid == self._tree_prog_sel:
+                # 程序（select / 上下步 / 对位完成等）同步表格选中触发的虚拟事件：不是操作者点击，不判 OK
+                self._tree_prog_sel = None
                 return
-            self.select(idx)
+            idx = int(iid)
+            if idx == self.cur:
+                # 当前行被操作者再次点击/选中：同样视为“跳点位查看”，未判定则立即判 OK
+                self._mark_viewed(idx)
+                return
+            self.select(idx, viewed=True)
 
     # ---------------- 渲染 ----------------
     def _render(self, fast=False):
