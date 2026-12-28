@@ -118,6 +118,8 @@ HELP_TEXT = """==================== PCBA 首检确认工具 操作说明 =======
   不自动打勾；按 ↓ / ↑ 切换或 Enter /「合格 OK」确认当前点后记为 OK，空格 /「不合格 NG」记为 NG；
   已检标记开启时，已确认点位在元件旁显示绿 ✓ / 红 ✗。
 · 已判定为 NG 的点位不会被方向键自动覆盖。
+· 清除已检标记（v1.8.0）：菜单「编辑 → 清除已检标记」，确认后清空全部点位的 结果 / 备注 / 确认时间，
+  列表 OK 绿 / NG 红颜色、进度条与画布已检标记回到初始未检查状态；对位参数与当前画面保持不变。
 · ↑ 上一步 / ↓ 下一步（在图片区域、空白处均有效；焦点在备注框或表格内时方向键让位）。
 
 【5. 显示开关】（功能设置区）
@@ -155,7 +157,7 @@ HELP_TEXT = """==================== PCBA 首检确认工具 操作说明 =======
   Ctrl+S     导出结果 XLSX
 
 【联系方式】
-软件开发：林奇    日期：2026-12-24
+软件开发：林奇    日期：2026-12-28
 微信：chenlinwx
 图文版说明（带标注截图）：菜单「帮助 → 图文使用说明」
 
@@ -817,6 +819,7 @@ class App:
         m_edit.add_command(label="下一步", accelerator="↓", command=lambda: self.next_())
         m_edit.add_command(label="合格 OK", accelerator="Enter", command=lambda: self.mark(True))
         m_edit.add_command(label="不合格 NG", accelerator="空格", command=lambda: self.mark(False))
+        m_edit.add_command(label="清除已检标记", command=lambda: self.clear_marks())
         m_edit.add_command(label="搜索位号…", accelerator="Ctrl+F", command=lambda: self._search_dialog())
         m_edit.add_separator()
         m_edit.add_command(label="开始对位", command=lambda: self.begin_align())
@@ -874,7 +877,7 @@ class App:
                  font=("Microsoft YaHei UI", 12), fg="#1a6fb5").pack(pady=(0, 22))
 
         info = [
-            ("APP Version:", "  1.7.0 (2026.12.24)"),
+            ("APP Version:", "  1.8.0 (2026.12.28)"),
             ("DB Version:", "  Local Users JSON"),
             ("Copyright:",     " @ 2026 林奇 / 技研新阳有限公司"),
         ]
@@ -2521,6 +2524,36 @@ class App:
     def save_remark(self):
         self._save_remark_internal()
         self._update_table_row(self.cur)
+        self.canvas.focus_set()
+
+    def clear_marks(self):
+        """菜单「编辑 → 清除已检标记」（v1.8.0）：清空全部点位的检查结果 / 备注 / 确认时间，
+        列表 OK 绿 / NG 红颜色、进度条与画布已检 ✓ 一并回到初始未检查状态；
+        对位参数（transform）与当前画面视野保持不变。"""
+        if not self.coords:
+            messagebox.showinfo("提示", "尚未导入坐标")
+            return
+        done = [i for i, r in enumerate(self.coords) if r.get("result")]
+        if not done:
+            messagebox.showinfo("提示", "当前没有已检标记，无需清除")
+            return
+        ok = sum(1 for i in done if self.coords[i]["result"] == "OK")
+        ng = len(done) - ok
+        if not messagebox.askyesno(
+                "清除已检标记",
+                "将清除全部 %d 个点位的已检标记（OK %d ｜ NG %d），\n"
+                "所有点位回到初始未检查状态（结果、备注、确认时间清空）。\n"
+                "对位参数与当前画面保持不变，清除后不可撤销。\n\n确定清除吗？" % (len(done), ok, ng)):
+            return
+        for r in self.coords:
+            r["result"] = None
+            r["remark"] = ""
+            r["time"] = ""
+        for i in range(len(self.coords)):
+            self._update_table_row(i)
+        self.entry_remark.delete(0, "end")   # 当前点位备注输入框同步清空
+        self._refresh_status()
+        self._refresh_overlays()              # 只重画标注层：画布上的已检 ✓ / ✗ 一并消失
         self.canvas.focus_set()
 
     def _save_remark_internal(self):
